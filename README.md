@@ -1,36 +1,178 @@
-# Mandom-Studio（曼达姆）—— 物理世界的 6 秒“Ctrl+Z”与时空调试器
+<div align="center">
 
-![License](https://img.shields.io/badge/license-MIT-blue.svg)
-![C99](https://img.shields.io/badge/SDK-C99%20%7C%20Zero--Malloc-22d3a6.svg)
-![RoboMaster](https://img.shields.io/badge/Target-RoboMaster%20%2F%20Robocon-f5c451.svg)
-![Python](https://img.shields.io/badge/Studio-Python%203.10%2B%20Stdlib-38bdf8.svg)
+<img src="studio/web/icon.svg" alt="Mandom-Studio Logo" width="84" height="84" />
 
-> **替身灵感**：来自《JOJO 的奇妙冒险：第七部 飙马野郎（Steel Ball Run）》中林可·罗德艾根的替身 **Mandom（男人的世界）**——让时间倒流 6 秒，在保留全部真实记忆（传感器与环境扰动）的前提下重新抉择，改写最终结果。
+# Mandom-Studio（曼达姆）
 
-**Mandom** 是一套专为 **RoboMaster（机甲大师）** 与 **Robocon** 等嵌入式机器人竞赛设计的**开源轻量级黑匣子 + 时空回放与平行宇宙推演工作台**。
+**面向 RoboMaster / Robocon 的嵌入式 6 秒“时间倒流”黑匣子与 C 代码平行宇宙调试工作台**
 
-它填补了传统串口波形工具（如 VOFA+：仅在线看图、无断线黑匣子与回放推演）与重型机器人工具（如 Foxglove / PX4：依赖 ROS 上位机、无法直接嵌入 STM32 裸机/FreeRTOS 并将 C 控制代码就地反事实推演）之间的工程空白。
+[![Protocol](https://img.shields.io/badge/Protocol-MNDM%20V1.0%20%7C%20V2.0%20%7C%20MCKP-7c5cff.svg)](#核心特性)
+[![C99 SDK](https://img.shields.io/badge/SDK-C99%20%7C%20Zero--Malloc-22d3a6.svg)](#2-车端极简接入示例)
+[![Python](https://img.shields.io/badge/Studio-Python%203.10%2B%20Stdlib-38bdf8.svg)](#30-秒快速开始)
+[![Target](https://img.shields.io/badge/Target-RoboMaster%20%2F%20Robocon%20%2F%20STM32-f5c451.svg)](#运行开销与-ram-预算)
+[![License](https://img.shields.io/badge/License-MIT-blue.svg)](#开源协议)
+[![GitHub Stars](https://img.shields.io/github/stars/joseph44-rm/Mandom-Studio?style=social)](https://github.com/joseph44-rm/Mandom-Studio)
+
+[核心特性](#核心特性) · [工作原理](#工作原理) · [生态对比](#与同类开源工具对比) · [快速开始](#30-秒快速开始) · [内置案例](#内置实战翻车案例) · [开销与红线](#运行开销与-ram-预算) · [验证状态](#验证状态与演进路线) · [文档导航](#文档导航)
+
+</div>
+
+> **命名灵感**：来自《JOJO 的奇妙冒险：第七部 飙马野郎（Steel Ball Run）》中林可·罗德艾根的替身 **Mandom（男人的世界）**——让时间倒流 6 秒，在保留全部真实记忆（传感器与环境扰动）的前提下重新抉择，改写最终结果。
+
+**Mandom-Studio** 解决嵌入式机器人竞赛中最耗时的“黑盒炸车”痛点：车端以微秒级开销在静态 SRAM 环形缓存中持续录制现场；一旦翻车触发冻结，可靠导出为 `.mandom` 文件，拖进独立桌面工作台即可**逐帧回看 → 校验原始算法一致性 → 直接修改 C 代码热编译 → 做开环影子重演与局部闭环平行宇宙推演**。
+
+> **开发语言说明**：项目当前处于**全中文开发阶段**（文档、界面、协议说明与提交记录均为中文）。
 
 ---
 
-## 为什么需要 Mandom？（直击 RoboMaster 实际工程痛点）
+## 为什么需要 Mandom？
 
-在 RoboMaster 实际备赛与赛场上，电控与算法工程师长期面临 4 个高耗时难题：
+在 RoboMaster / Robocon 实际备赛与赛场上，电控与算法工程师经常卡在 4 个高成本循环里：
 
-1. **车跑起来不能拖线，炸车永远没留底**：一旦拔掉串口线/J-Link 上场地测试，出现“云台突然抽搐”、“全向底盘突然停转”或“莫名其妙被裁判系统断电”，现场根本无法复现。
-2. **改一行代码要“编-烧-扛-测”20 分钟**：为了调稳一个切目标抖动或过坎震荡，只能靠猜改参数、重新烧录、重新摆车复现，机械与时间成本极高。
-3. **裁判系统规则红线极严（V1.7 ~ V1.9+）**：
-   - `0x0201 / 0x0202` 下的**底盘功率上限**与 **60J 缓冲能量**一旦烧穿，底盘 24V 直接被切断或触发剧烈扣血；
-   - `0x0304` 图传键鼠链路仅 30Hz 且会在打开选手端面板时断发；
-   - 视觉上位机（100~200Hz）与电控（1kHz）异步导致的帧延迟与目标跳变，经常引起电控与视觉组“互相甩锅”。
-4. **真机与纯仿真存在巨大鸿沟（Sim-to-Real Gap）**：Gazebo 里调好的参数，一上真车因为结构摩擦、联轴器间隙、传感器噪点和真实撞击扰动立刻失稳。
+1. **车跑起来不能拖线，炸车永远没留底**：拔掉串口线/J-Link 上场地测试后，一旦发生“云台甩头抽搐”、“底盘突然断电”或“轮腿过坎反弹”，现场根本无法复现。
+2. **改一行代码要“编-烧-扛-测”20 分钟**：为了调稳一个切目标震荡或功率超限，往往只能靠猜改参数、反复烧录、反复摆车。
+3. **裁判系统红线严苛（V1.7 ~ V1.9+）**：`0x0201 / 0x0202` 下的功率上限与 **60J 缓冲能量**一旦烧穿直接切断底盘 24V；视觉上位机（100~200Hz）与电控（1kHz）异步导致的丢帧、延迟与目标跳变，极易让电控与视觉互相甩锅。
+4. **真机与纯仿真之间存在鸿沟（Sim-to-Real Gap）**：纯仿真里表现完美的参数，一上真车遇到真实摩擦、联轴器间隙、传感器噪点和外部冲击就会失稳。
 
-**Mandom 的解法是 Real-to-Sim-to-Real（真实崩溃切片 → 局部反事实推演 → 安全调优）：**
-* **车端（C99 静态黑匣子）**：零动态内存分配，1kHz 周期下仅占用微秒级算力与几百 KB 环形缓冲区；检测到堵转、角速度异常、60J 缓冲能量跌破阈值、24V 断电或遥控器手动抓拍时，自动冻结**出事前 4 秒 + 出事后 1 秒**的时空快照（`.mandom` 二进制文件）。
-* **PC 端（Mandom Studio 工作台）**：
-  * **剪辑软件式时间轴 + 3D 车体简模 + 示波器**：毫秒级对齐电机 CAN 反馈、IMU、视觉帧延迟、裁判系统功率/缓冲能量与算法内部 P/I/D 分量，自动标红故障节点。
-  * **开环影子重演（Shadow Replay）**：直接修改右侧 C 语言控制算法或参数，后台毫秒级热编译并喂入真实历史传感器流，立刻在同一时间轴上对比 `[真实历史输出]` 与 `[新代码影子输出]`。
-  * **局部闭环平行宇宙（Counterfactual Rollout）**：利用出事前正常运动段的数据，通过**最小二乘法在线系统辨识**自动拟合这台车此刻真实的转动惯量 $J$、阻尼 $b$ 与真实外部冲击扰动 $\tau_{\text{dist}}(t)$，在炸车前 0.5 秒分叉出平行宇宙，用 RK4 推演“如果当时这么写，车会不会稳住”。
+---
+
+## 核心特性
+
+| 模块 | 能力亮点 |
+| :--- | :--- |
+| **极简 C99 车端 SDK** | 零 `malloc`、零 OS 依赖、零 HAL 耦合；提供 `-DMANDOM_ENABLE=0` 编译期总开关（经 GCC 验证生成代码静态 `.bss`/`.data` 为 **0 字节**）及临界区保护钩子。 |
+| **V1.0 / V2.0 双格式协议** | V1.0 固定 **96 B/帧**（完整 RM 电机/IMU/视觉/裁判系统字段）；V2.0 自描述自定义通道（`1~32` 通道、UTF-8 名称与单位安全截断/去重），如 5 通道仅 **26 B/帧**，**省 73% RAM**。 |
+| **原子触发与多故障保留** | 统一采用“先写带故障标志的当前帧，再触发冻结”规则；提供原子接口 `Mandom_PushAndTrigger()` / `MandomSchema_PushAndTrigger()`，杜绝触发下标偏移与零补录丢帧，保留全部并发故障位并锁定首次原因。 |
+| **Checkpoint 与回放自检** | 定义 128B `MandomCheckpoint_t`（明确 `pre_step` 控制步执行前语义）及可选 `MCKP` 尾部扩展块；统一自检、影子回放、闭环推演与参数扫描的状态恢复逻辑，支持区分“完整日志内选起点”与“日志文件被截断”。 |
+| **分层流水线记录规范** | 规范区分：控制器实际输入 → 原始未限幅输出 (`aux[1]`) → 限幅输出 (`aux[2]`) → 功率限制输出 (`cmd_out`) → 安全保护输出 (`aux[3]`) → 执行器实际指令 (`aux[4]`) → 反馈与使能状态，确保算法复现与保护逻辑可独立验证。 |
+| **MXPT 可靠非阻塞导出** | 适配 STM32 USB CDC / UART DMA 异步传输：分包序号 + 每包 CRC16 + 重试退避 + `BUSY` 超时 + DMA `tx_hw_pending` 释放保护 + PC 端 `StreamDeframer` 拆粘包；**仅当收到整包 CRC 确认 `ACK(0xFFFF)` 后才允许清空黑匣子**。 |
+| **独立桌面工作台 + 热编译** | Python 3.10+ 纯标准库后端 + 原生离线 Web UI（零 `pip install`）；专属端口 `19660`（自动避开 `8765` 等仿真端口）+ 无地址栏独立应用窗口；支持 SHA256 内容指纹绑定日志与内置 GCC 热编译沙盒。 |
+| **防误导评价与辨识隔离** | 系统辨识严格限制在分叉点之前（杜绝未来数据泄漏）；按分析区间隔离时间断层与 `uint32` 时间戳回绕检测；V2 未记录的 P/I/D 分量标记为未记录，不误作 `0` 参与误差评价；拦截全零增益等投机调参结论。 |
+
+---
+
+## 工作原理
+
+```mermaid
+flowchart LR
+    A["真实机器人 (STM32 1kHz 控制环)"] --> B["C99 静态环形黑匣子 + MCKP 快照"]
+    B --> C["异常原子触发冻结 (前 4s + 后 1s)"]
+    C --> D["MXPT 非阻塞可靠分包导出 (USB CDC / UART DMA)"]
+    D --> E["PC 接收重组 + CRC16 校验 + ACK(0xFFFF)"]
+    E --> F["Mandom-Studio 独立工作台 (.mandom)"]
+    F --> G["原始算法一致性自检 (SHA256 绑定)"]
+    G --> H{"修改 C 控制代码或参数"}
+    H --> I["开环影子重演 (真实历史输入)"]
+    H --> J["局部闭环平行宇宙 (在线辨识 + RK4)"]
+    I --> K["对比评估 / 批量自动调参"]
+    J --> K
+    K --> L["实车验证与案例沉淀"]
+```
+
+> **核心理念**：Real-to-Sim-to-Real——不是用理想物理引擎去“想象”机器人怎么坏，而是把真车翻车前后的完整现场切片带回电脑，先证明“原代码能重现原输出”，再在同一个真实扰动下回答“如果当时这么写，会不会稳住”。
+
+---
+
+## 与同类开源工具对比
+
+Mandom-Studio 的设计深受 **Betaflight Blackbox**、**PlotJuggler**、**Foxglove Studio**、**Rerun.io** 与 **rm-controls** 等优秀开源项目启发，但聚焦于截然不同的工程切口：
+
+| 维度 | VOFA+ / J-Scope | Betaflight Blackbox / PIDtoolbox | PlotJuggler / Foxglove / Rerun.io | **Mandom-Studio** |
+| :--- | :---: | :---: | :---: | :---: |
+| 脱离数据线现场录制黑匣子 | ❌ | ✅ | △（多依赖上位机/SD） | **✅ 静态 SRAM 环形冻结** |
+| 极低开销直入 STM32 裸机 / FreeRTOS | △（仅串口流） | △（偏飞控固件生态） | ❌（偏 ROS / Linux） | **✅ 纯 C99 零 malloc SDK** |
+| 异步 DMA/USB 断线防丢可靠导出 | ❌ | △ | ❌ | **✅ MXPT 分包 + 整包 ACK 确认** |
+| 截取中间段精确恢复控制器状态 | ❌ | ❌ | ❌ | **✅ 128B `pre_step` Checkpoint** |
+| 工作台内直接改 C 代码热编译对比 | ❌ | ❌ | ❌ | **✅ GCC 热编译 + 影子/闭环推演** |
+| 零第三方依赖、完全离线中文桌面端 | △ | △ | ❌ | **✅ Python 标准库 + 原生 Web UI** |
+
+---
+
+## 独立桌面工作台：5 大视图
+
+应用采用左侧导航栏的独立桌面壳架构（专属端口 `19660`），内置 5 个专注视图：
+
+| 视图 | 用途说明 |
+| :--- | :--- |
+| **启动台** | 专属工程首页：浏览并一键打开内置 RM / Robocon 实战案例，或直接拖入任意 `.mandom` 文件 |
+| **调试台** | 3D 车体姿态简模 + 多通道对比示波器 + 剪辑式时间轴 + C 代码热编译编辑器 + 一致性自检 / 影子重演 / 闭环推演 / 批量调参 |
+| **接真车** | V1.0 与 V2.0 自定义通道 STM32 C99 接入代码生成器（按字节安全处理中文通道名、支持 `MANDOM_ENABLE=0` 零静态内存） |
+| **协议表** | `.mandom` V1.0 / V2.0 / `MCKP` 扩展块二进制字段、故障位与控制流水线槽位速查 |
+| **设置** | 本地 C 编译器检测、端口状态与应用运行说明 |
+
+---
+
+## 内置实战翻车案例
+
+工作台启动时会自动准备 4 份物理闭环自洽的 `.mandom` 样本（以下指标均由当前仓库 `HEAD` 实时跑出）：
+
+| 案例 ID | 协议 / 帧大小 | 采样率 / 时长 | 典型故障现场 | 辨识 R² | 闭环修复前后对比（推荐分叉点） |
+| :--- | :---: | :---: | :--- | :---: | :--- |
+| `gimbal_crash` | V1.0 · `96 B/帧` | `1000Hz` · `4.5s` | 步兵云台自瞄切目标 42° 阶跃 + 40ms 视觉丢帧甩头震荡 | `0.9730` | RMSE `11.411` → **`10.838`**（开启斜坡 + 抗饱和 + 微分先行） |
+| `chassis_power` | V1.0 · `96 B/帧` | `1000Hz` · `4.5s` | 全向底盘急加速烧穿 60J 缓冲能量触发 24V 断电 | `1.0000` | 断电 `1503 帧` → **`0 断电`**，最低缓冲 **`19.43 J`**，RMSE `2.333` → **`1.698`** |
+| `dm4310_mit` | V1.0 · `96 B/帧` | `1000Hz` · `4.2s` | 达妙 DM4310 关节 MIT 模式高速过坎受大冲击震荡 | `1.0000` | RMSE `0.077` → **`0.049`**（降低 **36.4%**，开启自适应变阻尼） |
+| `robocon_catapult` | **V2.0 · `26 B/帧`** | `1000Hz` · `3.6s` | Robocon 抛射机构 5 自定义通道（省 73% RAM） | `1.0000` | RMSE `21.314` → **`21.299`**（演示脱离固定 96B 字段自描述导入） |
+
+> 注：以上内置案例用于演示与回归验证软件链路；在真实机器上使用前，请务必先查看下方 [验证状态与演进路线](#验证状态与演进路线)。
+
+---
+
+## 30 秒快速开始
+
+### 1. PC 端工作台启动
+
+**环境要求**：
+* **Python 3.10+**（仅依赖标准库，**无需 `pip install`**）
+* **C 编译器（可选，强烈推荐）**：`gcc` 或 `clang`（如 CLion 自带 MinGW GCC、MSYS2、Linux GCC）；无编译器时仍可打开和查看 `.mandom` 波形。
+
+**启动方式**：
+* **Windows 一键启动**：直接双击根目录的 [`启动工作台.bat`](启动工作台.bat)（自动以 Edge/Chrome 无地址栏独立应用窗口启动，端口 `19660`）。
+* **命令行启动**：
+  ```bash
+  git clone https://github.com/joseph44-rm/Mandom-Studio.git
+  cd Mandom-Studio
+  python studio/server.py
+  ```
+  常用参数：`--browser-tab`（改用普通浏览器标签页打开）、`--no-browser`（仅启动本地服务）、或直接传入端口号（如 `python studio/server.py 19668`）。
+
+### 2. 车端极简接入示例
+
+将 `sdk/c/mandom_blackbox.h/.c` 加入 STM32 工程（如需 V2.0 自定义通道或可靠异步导出，再加入 `mandom_schema.h/.c` 与 `mandom_export.h/.c`）：
+
+```c
+#include "mandom_blackbox.h"
+#include "mandom_export.h"
+
+/* 务必使用 static 全局静态数组，切勿放在函数栈内 */
+static MandomFrame_t    g_mandom_buf[1500];  /* 例如 500Hz × 3s ≈ 140.6 KB */
+static MandomBlackbox_t g_blackbox;
+static uint8_t          g_tx_buf[160];       /* DMA / USB 静态安全发送缓冲 */
+static MandomExporter_t g_exporter;
+
+void Robot_BlackboxInit(void)
+{
+    Mandom_Init(&g_blackbox, g_mandom_buf, 1500u, 500u, 500u,
+                MANDOM_ROBOT_GIMBAL_1AXIS, "步兵云台Yaw-1号车");
+}
+
+/* 高频控制环末尾调用：原子完成【先写当前帧 -> 再触发冻结】，不丢失零补录故障帧 */
+void Gimbal_ControlStep(const MandomFrame_t *frm, uint16_t extra_faults, MandomTriggerReason_t reason)
+{
+    (void)Mandom_PushAndTrigger(&g_blackbox, frm, extra_faults, reason);
+}
+
+/* 仅在低优先级后台任务 / 停稳导出时轮询，严禁在 1kHz 中断中调用！ */
+void Blackbox_BackgroundTask(uint32_t now_ms)
+{
+    if (Mandom_IsFrozen(&g_blackbox)) {
+        MandomExport_Poll(&g_exporter, now_ms);
+        /* 只有 PC 完整接收并回复 ACK(0xFFFF) 校验通过后，才会真正清空黑匣子 */
+        (void)MandomExport_ResetV1IfConfirmed(&g_exporter, &g_blackbox);
+    }
+}
+```
+
+正式比赛若 RAM 紧张，只需在编译宏中加入 `-DMANDOM_ENABLE=0`，无需删除业务调用代码即可关闭黑匣子并移除静态内存占用。完整 FreeRTOS / 裸机接线与 V2.0 代码示例请直接查阅 [车端接入指南](docs/车端接入指南.md) 或使用工作台的 **【接真车】** 代码生成器。
 
 ---
 
@@ -39,91 +181,110 @@
 ```text
 Mandom-Studio/
 ├── README.md                          # 中文总览与快速上手
-├── 启动工作台.bat                      # Windows 一键启动 Mandom Studio
+├── 启动工作台.bat                      # Windows 一键启动独立桌面应用（端口 19660）
 ├── docs/                              # 中文工程文档与协议规范
 │   ├── 架构设计与RM工程对齐.md
 │   ├── 黑匣子二进制协议规范.md
 │   └── 车端接入指南.md
-├── sdk/c/                             # 车端嵌入式 C99 黑匣子 SDK（可直接放入 STM32 工程）
-│   ├── mandom_blackbox.h              # 静态环形缓冲与触发冻结头文件
-│   ├── mandom_blackbox.c              # 协议打包、CRC16-CCITT 与导出实现
+├── sdk/c/                             # 车端嵌入式 C99 黑匣子 SDK（零 malloc）
+│   ├── mandom_blackbox.h / .c         # V1.0 96B 定长环形缓冲、原子触发、MCKP 导出与 CRC16
+│   ├── mandom_schema.h / .c           # V2.0 自描述自定义通道 SDK（1~32 通道）
+│   ├── mandom_export.h / .c           # MXPT 非阻塞可靠分包导出状态机（DMA/USB 异步安全）
 │   ├── mandom_algo_api.h              # 车端与 PC 端同源纯逻辑控制接口规范
-│   └── examples/                      # RoboMaster 典型可编译控制算法源码
+│   └── examples/                      # RoboMaster 可编译参考控制算法
 │       ├── gimbal_yaw_algo.c          # 云台 Yaw 自瞄切目标控制
 │       ├── chassis_power_algo.c       # 全向底盘 60J 缓冲能量防超功率控制
 │       └── dm4310_mit_algo.c          # 达妙 DM4310 MIT 关节抗冲击控制
-├── studio/                            # PC 端 Mandom Studio 核心引擎与 Web 工作台
-│   ├── server.py                      # 本地 HTTP API 与工作台服务
-│   ├── blackbox_codec.py              # .mandom 二进制协议编解码器（与 C SDK 字节级一致）
-│   ├── compiler_sandbox.py            # C 控制源码自动热编译（GCC/Clang）与沙盒执行器
-│   ├── sim_engine.py                  # 开环影子重演 + 最小二乘系统辨识 + RK4 平行宇宙引擎
-│   ├── demo_generator.py              # 内置 3 个典型 RM 翻车现场黑匣子样本生成器
-│   └── web/                           # 全原生中文可视化界面（零外部依赖，完全离线可用）
-├── samples/                           # 典型翻车 .mandom 样本（自动生成）
-└── tests/                             # C SDK 与 Python 工作台端到端自动化测试
+├── studio/                            # PC 端 Mandom-Studio 核心引擎与离线界面
+│   ├── server.py                      # 本地 HTTP API、代码生成器与独立窗口启动器
+│   ├── blackbox_codec.py              # .mandom V1/V2/MCKP 编解码器（与 C SDK 字节级一致）
+│   ├── reliable_rx.py                 # PC 端 MXPT 接收重组器与 StreamDeframer 拆粘包解析
+│   ├── compiler_sandbox.py            # GCC/Clang 自动热编译与加载执行器
+│   ├── sim_engine.py                  # Checkpoint 恢复、一致性自检、辨识与平行宇宙推演引擎
+│   ├── demo_generator.py              # 4 份闭环自洽典型案例样本生成器
+│   └── web/                           # 原生离线中文 UI（index.html / style.css / app.js / icon.svg / manifest）
+├── samples/                           # 4 份内置 .mandom 样本
+└── tests/                             # C99 实编译 + Python 全链路回归测试套件
+    ├── test_c_sdk.c                   # V1.0 SDK 边界、原子触发、回绕与 MANDOM_ENABLE=0 测试
+    ├── test_schema_sdk.c              # V2.0 自定义通道 SDK 编译与导出测试
+    ├── test_reliable_export.c         # MXPT 导出状态机 BUSY 超时、DMA 保护与重试测试
+    ├── test_reliable_export_e2e.py    # PC 重启防丢、末包 ACK 隔离、拆粘包端到端测试
+    ├── test_checkpoint_consistency.py # 50 个连续起点自检、截断提示、250Hz 降采样与 4 案例一致性
+    ├── test_audit_fixes.py            # 一轮审计回归（零静态内存、扫参一致、断层/回绕、防零增益误判）
+    ├── test_round2_audit.py           # 二轮审计回归（中文 UTF-8 截断、生成 C 环绕、SHA256 绑定、防未来泄漏）
+    └── test_studio_e2e.py             # C-Python 二进制互通、热编译、4 案例推演与 HTTP API 测试
 ```
 
 ---
 
-## 快速开始
+## 运行开销与 RAM 预算
 
-### 环境要求
-* **Python 3.10+**（仅使用标准库，**无需 `pip install` 任何第三方包**）
-* **C 编译器（可选但强烈推荐）**：`gcc` 或 `clang`（如 CLion 自带 MinGW GCC、MSYS2 或 Linux GCC），用于在工作台内直接编辑并热编译 C 语言控制源码。
+| 主控芯片（常见竞赛板） | 推荐配置 | V1.0（`96 B/帧`） | V2.0（以 5 通道 `26 B/帧` 为例） | 工程建议 |
+| :--- | :--- | :---: | :---: | :--- |
+| **STM32F407（C板，~192KB RAM）** | `250Hz × 2s`（500 帧） | **46.9 KB** | **12.7 KB** | 稳妥起步；**切勿**开 V1.0 `1000Hz × 5s`（468.8KB 会爆 RAM） |
+| **STM32F407（C板）** | `500Hz × 2s`（1000 帧） | **93.8 KB** | **25.4 KB** | 需结合工程剩余 SRAM 评估，建议配 V2.0 精简通道 |
+| **STM32H723 / H743（564KB+）** | `1000Hz × 3s`（3000 帧） | **281.3 KB** | **76.2 KB** | 建议放 AXI SRAM，极度充裕 |
+| **STM32H723 / H743** | `500Hz × 5s`（2500 帧） | **234.4 KB** | **63.5 KB** | 长窗口排障性价比最高 |
 
-### 启动 Mandom-Studio 独立桌面应用
-1. 在 Windows 下直接双击根目录的 `启动工作台.bat`（会自动以无地址栏独立应用窗口启动，**专属端口 `19660`**，彻底避开 `8765` 等本地仿真端口），或在终端执行：
-   ```bash
-   python studio/server.py
-   ```
-2. 应用默认打开 `http://127.0.0.1:19660/` 的 **Mandom-Studio 专属启动台**（也可在侧边栏一键切换 **时空调试台 / 真机接入生成器 / RM 协议速查 / 应用设置**）：
-   - 在启动台选择内置的 RoboMaster 实战翻车案例（例如 **“步兵云台自瞄切目标甩头震荡”**），或直接拖拽你自己的 `.mandom` 黑匣子文件进窗口；
-   - 拖动底部时间轴观察 3D 姿态、波形与故障标红点；
-   - 在右侧编辑 C 代码或调整 PID / 功率参数，选择**开环影子重演**或**闭环平行宇宙推演**，点击**【开始时间倒流推演】**；
-   - 观察绿色预测曲线是否成功在 0.5 秒内稳住！
+### 使用禁忌与工程红线（必读）
 
----
-
-## 性能开销、工程风险与避坑清单
-
-在真实 RoboMaster / Robocon 车上接入前，请务必了解以下硬件边界与规范（SDK 已内建对应防护宏）：
-
-### 1. 运行时开销账本（单帧定长 96 字节）
-
-| 主控芯片 | 建议配置 | 静态 RAM 占用 | 1kHz CPU 占用 | 说明 |
-| :--- | :--- | :--- | :--- | :--- |
-| **STM32F407（C板，~192KB RAM）** | `250Hz × 2s`（500 帧） | **46.9 KB** | `< 0.2%` | 最稳妥；**切勿**直接开 `1000Hz × 5s`（468.8KB 会爆 RAM） |
-| **STM32F407（C板）** | `500Hz × 2s`（1000 帧） | **93.8 KB** | `< 0.2%` | 需结合工程剩余 SRAM 评估 |
-| **STM32H723 / H743（564KB+）** | `1000Hz × 3s`（3000 帧） | **281.3 KB** | `< 0.05%` | 建议放入 AXI SRAM，极度充裕 |
-| **STM32H723 / H743** | `500Hz × 5s`（2500 帧） | **234.4 KB** | `< 0.05%` | 性价比最高 |
-
-### 2. 已内置的风险防护机制
-* **零风险编译期开关（`MANDOM_ENABLE`）**：正式比赛若某台 F407 车 RAM 吃紧，只需在编译选项添加 `-DMANDOM_ENABLE=0`，即可在不改动业务代码的前提下实现**零 RAM、零 CPU 开销**。
-* **并发临界区保护钩子**：支持覆写 `MANDOM_ENTER_CRITICAL()` 与 `MANDOM_EXIT_CRITICAL()`（如映射为 FreeRTOS 的 `taskENTER_CRITICAL()` / `taskEXIT_CRITICAL()` 或裸机关中断），避免中断写入与低优先级导出产生竞态。
-* **非阻塞冻结查询**：使用 `Mandom_IsFrozen(&g_blackbox)` 在后台任务安全轮询导出时机。
-
-### 3. 使用禁忌与能力边界（必读）
-1. **严禁在 1kHz 实时控制任务/中断里调用 `Mandom_ExportStream()`**：导出时需计算整包 CRC16 并走 USB CDC/串口发送，会阻塞实时控制。请仅在**停稳后、低优先级后台任务或调试指令触发时**导出。
-2. **严禁将 `MandomFrame_t` 大数组开在函数栈内**：必须使用 `static` 全局静态存储，否则直接栈溢出 HardFault。
-3. **闭环平行宇宙的适用边界**：系统辨识 + RK4 对低维干净动力学（云台单轴、底盘 60J 功率缓冲、达妙 MIT 关节）精度极高；但对于高速多车碰撞、严重打滑弹飞等强非线性工况，请优先使用**开环影子重演**分析控制输出与逻辑缺陷，并结合真车验证。
-4. **本地热编译安全提示**：PC 端 `Mandom-Studio` 会调用本地 GCC 编译并通过 `ctypes` 加载你编辑的 C 代码，属于**本地可信调试工具**，请勿直接将其 HTTP 端口暴露到公网。
+1. **严禁在 1kHz 实时控制任务 / 中断中执行导出或整包 CRC16 计算**：`Mandom_ExportStream()` 与 `MandomExport_Poll()` 仅允许在停稳后、低优先级后台任务或调试指令触发时调用。
+2. **严禁将环形缓冲区放在函数栈内**：必须使用 `static` 全局静态存储，否则直接栈溢出 HardFault。
+3. **未确认完整接收前严禁 Reset 黑匣子**：使用 `MandomExport_ResetV1IfConfirmed()` / `MandomExport_ResetV2IfConfirmed()` 守卫，确保 USB/DMA 失败、PC 重启或断线时现场数据完整保留。
+4. **正确理解闭环推演边界**：系统辨识 + RK4 对低维干净动力学（云台单轴、底盘 60J 缓冲能量、达妙 MIT 关节）拟合度高；对于严重打滑、多车高速碰撞等强非线性工况，请以**开环影子重演**为主并结合真车验证。
+5. **本地可信调试工具边界**：PC 端通过本地 GCC 编译并加载你编辑的 C 代码，请勿将 HTTP 服务直接暴露到公网。
 
 ---
 
-## 验证状态与后续开发路线（诚实边界）
+## 验证状态与演进路线
 
-### 已通过软件自动化测试验证
-* **C99 SDK（V1.0 / V2.0 / Checkpoint / 可靠导出）**：全部通过 GCC 15.2 `-std=c99 -O2 -Wall -Wextra -Werror` 严格编译；`MANDOM_ENABLE=0` 时生成代码静态 `.bss` / `.data` 为 **0 字节**；
-* **原子触发与边界测试**：首帧触发、零补录精确下标（`4` 不偏移）、环形回绕、多故障并发位保留、首次原因锁定；
-* **可靠非阻塞分包导出**：`BUSY`/发送失败重试、DMA `TX_IN_FLIGHT` 缓冲区不可变、超时进入 `FAILED` 保留数据、会话隔离重传、`NACK`/`ABORT` 与整包 CRC 确认后才允许 `Reset`；
-* **回放一致性与 P0/P1 修复**：`2.000s~2.049s` 连续 50 个起点 `50/50` 全通过；全部 4 个内置案例（云台/底盘功率/达妙MIT/Robocon抛射V2）一致性通过；DM4310 `Kp -10%` 拦截、`300ms` 断层拦截、`uint32` 时间戳回绕展开、`10/25` 帧短日志防护、全零增益防误判、扫参与单次推演数值一致、上传未绑定日志告警。
+为了避免把“软件仿真通过”误说成“真车验证通过”，以下严格区分当前边界：
 
-### 尚未实车验证 / 后续规划（V1.2 ~ V2.0）
-* **实车联调待验证**：STM32F407 / H723 真机 USB CDC 与 UART DMA 吞吐、Keil AC6 实机工程编译、真实撞击/打滑/回差下的闭环模型精度；
-* **工程进阶待做**：USB/串口实时在线波形与参数下发、FFT/双游标/min-max 包络示波器、多轴/串级 PID 自由拓扑、用户 C 代码独立子进程超时隔离、掉电持久化（`.noinit` / FRAM / SD 卡）、历史故障集一键回归报告。
+### ✅ 已通过本机软件测试与 GCC 15.2 实编译验证
+- [x] **V1.0 / V2.0 C99 SDK**：通过 `-std=c99 -O2 -Wall -Wextra -Werror` 严格编译；`MANDOM_ENABLE=0` 生成代码静态 `.bss` / `.data` 为 **0 字节**；
+- [x] **原子触发与边界保护**：首帧触发、零补录精确下标（`4` 不偏移）、环形回绕、多故障并发位保留、首次原因锁定；
+- [x] **可靠非阻塞分包导出（MXPT）**：`BUSY` 超时、DMA `tx_hw_pending` 释放保护、拒收普通末包 ACK、PC 重启 `NACK(0)` 重传、`StreamDeframer` 拆粘包、幂等 `ACK(0xFFFF)` 确认后 Reset；
+- [x] **Checkpoint 与一致性自检**：`2.000s~2.049s` 连续 50 个回放起点 **50/50** 全部通过；4 个内置案例均通过原始算法一致性验证；
+- [x] **二轮审计防误导修复**：消除 `identify_plant()` 分叉点后未来数据泄漏、按分析区间隔离时间断层与 `uint32` 回绕检测、中文 UTF-8 1/5/32 通道代码生成实编译、SHA256 改名不变指纹绑定、V2 未记录 P/I/D 不误作 `0` 参与评价、DM4310 `Kp -10%` 越界拦截与全零增益防误判。
+
+### 🚧 待实车联调 / 后续演进（V1.2 ~ V2.0）
+- [ ] **真机闭环验证**：在 STM32F427 / H723 + M3508 真实底盘/云台上完成“异常冻结 → USB/UART DMA 导出 → 一致性复现 → 调参回灌”全流程实测；
+- [ ] **目标平台交叉编译 CI**：补齐 `arm-none-eabi-gcc` 与 Keil Arm Compiler 6 自动化编译检查；
+- [ ] **实时在线调试**：USB CDC / UART 串口实时波形、在线改参下发确认与一键回滚；
+- [ ] **专业示波器进阶**：鼠标滚轮缩放、非均匀真实时间轴、双游标差值、FFT 频谱与 min-max 包络降采样；
+- [ ] **隔离沙盒与持久化**：将用户 C 代码执行移入独立子进程并加超时保护；支持 `.noinit` RAM、看门狗复位恢复、SD 卡与 FRAM 持久化；
+- [ ] **复杂控制拓扑与回归集**：串级 PID / 多轴耦合可插拔动力学模型、多故障案例一键回归对比报告。
+
+### 本地运行回归测试
+
+```bash
+# 运行全部 Python 自动化与端到端回归测试（需已安装 gcc 与 Python 3.10+）
+python tests/test_studio_e2e.py
+python tests/test_checkpoint_consistency.py
+python tests/test_reliable_export_e2e.py
+python tests/test_audit_fixes.py
+python tests/test_round2_audit.py
+```
 
 ---
 
-## 开源协议与贡献说明
+## 文档导航
 
-本项目采用 **MIT 开源协议**。当前处于中文开发阶段，欢迎各高校 RoboMaster / Robocon 战队提交 Issue、PR 或分享真实的黑匣子故障案例。
+* [架构设计与 RM 工程对齐](docs/架构设计与RM工程对齐.md) —— 结合 RoboMaster 规则与电控痛点的系统设计
+* [黑匣子二进制协议规范](docs/黑匣子二进制协议规范.md) —— V1.0 96B、V2.0 自描述、6 阶段流水线与 `MCKP` 扩展块字节级规范
+* [车端接入指南](docs/车端接入指南.md) —— STM32 C 板 / H7 / FreeRTOS 接入、触发写法与可靠导出指南
+
+---
+
+## 参与贡献
+
+欢迎各高校 RoboMaster / Robocon 战队与嵌入式开发者参与共建：
+* **提交 Issue**：反馈 bug、编译兼容问题或提出新功能需求；
+* **分享真实故障样本**：欢迎脱敏提交典型的 `.mandom` 黑匣子案例，帮助完善回归测试集与故障识别模板；
+* **提交 PR**：当前处于全中文开发阶段，请保持代码注释、文档与 Git 提交说明使用清晰中文，并附带相应回归测试验证。
+
+---
+
+## 开源协议
+
+本项目基于 **MIT License** 开源。如果 **Mandom-Studio** 帮你少熬了一次通宵调车，欢迎点一个 **Star** ⭐ 支持！
