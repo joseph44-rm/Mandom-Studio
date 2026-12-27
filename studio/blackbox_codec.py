@@ -263,6 +263,10 @@ class MandomFrame:
             "mode": self.ctrl_mode,
             "fault": self.fault_flags,
             "aux0": round(self.aux0, 4),
+            "ctrl_raw": round(self.aux1, 3),
+            "ctrl_clamped": round(self.aux2, 3),
+            "ctrl_safe": round(self.aux3, 3),
+            "actuator_cmd": round(self.aux4, 3),
         }
         if self.custom_values is not None:
             d["ch"] = [round(v, 4) for v in self.custom_values]

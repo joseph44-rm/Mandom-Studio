@@ -39,7 +39,8 @@ MANDOM_EXPORT void Mandom_AlgoStep(const MandomAlgoInput_t *in,
     double i_term = param->ki * state->integral;
     double d_term = -param->kd * in->rate;
 
-    double raw_cmd = clamp_val(p_term + i_term + d_term, param->max_out);
+    double unclamped = p_term + i_term + d_term;
+    double raw_cmd = clamp_val(unclamped, param->max_out);
     double final_cmd = raw_cmd;
     double power_scale = 1.0;
 
@@ -83,4 +84,6 @@ MANDOM_EXPORT void Mandom_AlgoStep(const MandomAlgoInput_t *in,
     out->i_term     = i_term;
     out->d_term     = d_term;
     out->aux_out[0] = power_scale;
+    out->aux_out[1] = unclamped; /* 控制器原始未限幅输出 */
+    out->aux_out[2] = raw_cmd;   /* 限幅后、限功率前输出 */
 }

@@ -104,6 +104,15 @@ typedef enum {
 
 #pragma pack(push, 1)
 
+/** V1.0 单帧 aux[5] 标准控制流水线槽位约定（保持 96B 结构 100% 向后兼容） */
+enum {
+    MANDOM_AUX_ALGO_DIAG    = 0, /**< 算法自定义诊断值（如 filtered_target / power_scale / kd_eff） */
+    MANDOM_AUX_CTRL_RAW     = 1, /**< 控制器原始未限幅输出 ctrl_raw_out */
+    MANDOM_AUX_CTRL_CLAMPED = 2, /**< 经 max_out 限幅后的输出 ctrl_clamped_out */
+    MANDOM_AUX_CTRL_SAFE    = 3, /**< 经安全保护处理后的输出 ctrl_safe_out（断电/急停/堵转清零后） */
+    MANDOM_AUX_ACTUATOR_CMD = 4  /**< 实际提交给执行器/电调的最终指令 actuator_cmd */
+};
+
 /** 64 字节文件头 */
 typedef struct MANDOM_PACKED {
     char     magic[4];         /**< "MNDM" */
@@ -118,7 +127,15 @@ typedef struct MANDOM_PACKED {
     char     scene_name[40];   /**< UTF-8 场景名，不足补 0 */
 } MandomFileHeader_t;
 
-/** 96 字节单帧时空记录 */
+/** 96 字节单帧时空记录
+ *
+ * 【输入/输出/执行器分层记录规范】
+ * 1. 输入字段（target/measure/rate/ref_power_limit/ref_power_actual/ref_buffer_energy/motor_rpm/vision_*）
+ *    必须记录调用 Mandom_AlgoStep() 【之前】真正传入控制器的同一时刻快照；
+ * 2. cmd_out 记录控制器算法计算并经功率闭环后的输出（out->cmd_out，用于一致性自检对标）；
+ * 3. aux[1..4] 分别记录原始输出、限幅输出、安全保护后输出、实际提交给执行器的指令；
+ * 4. motor_current / motor_raw_angle / motor_temp / power_24v_mask 记录执行器实际反馈及使能状态。
+ */
 typedef struct MANDOM_PACKED {
     uint32_t timestamp_us;      /**< 微秒时间戳 */
     float    target;            /**< 目标给定值 */

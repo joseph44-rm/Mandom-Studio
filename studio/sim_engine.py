@@ -34,6 +34,13 @@ def _solve_linear_3x3(A: List[List[float]], b: List[float]) -> List[float] | Non
     return [M[i][3] for i in range(3)]
 
 
+def _actual_actuator_cmd(f: MandomFrame) -> float:
+    """获取实际提交给执行器的指令：优先取分层记录槽 aux4，若旧日志未填写则兼容回退至 cmd_out。"""
+    if f.aux4 != 0.0 or f.aux3 != 0.0 or f.aux1 != 0.0 or f.aux2 != 0.0:
+        return f.aux4
+    return f.cmd_out
+
+
 def identify_plant(
     frames: List[MandomFrame],
     dt: float,
@@ -73,7 +80,7 @@ def identify_plant(
             state_x = f_prev.rate
             if abs(alpha) > 25000.0:
                 continue
-        u = f_prev.cmd_out
+        u = _actual_actuator_cmd(f_prev)
         w = -state_x
         s_uu += u * u
         s_uw += u * w
@@ -119,16 +126,17 @@ def identify_plant(
             r2 = 0.0
         label = "最小二乘在线辨识成功"
 
-    # 反解全程真实外部扰动加速度序列（保留真实的碰撞/颠簸/摩擦突变）
+    # 反解全程真实外部扰动加速度序列（保留真实的碰撞/颠簸/摩擦突变，使用实际执行器指令 actuator_cmd）
     dist = [0.0] * n
     for i in range(n - 1):
+        u_act = _actual_actuator_cmd(frames[i])
         if robot_type == 2:
             alpha_real = (frames[i + 1].measure - frames[i].measure) / dt
-            alpha_pred = a * frames[i].cmd_out - b * frames[i].measure - c
+            alpha_pred = a * u_act - b * frames[i].measure - c
             max_dist = 80.0
         else:
             alpha_real = (frames[i + 1].rate - frames[i].rate) / dt
-            alpha_pred = a * frames[i].cmd_out - b * frames[i].rate - c
+            alpha_pred = a * u_act - b * frames[i].rate - c
             max_dist = 25000.0 if robot_type == 1 else 600.0
         d_val = alpha_real - alpha_pred
         dist[i] = max(-max_dist, min(max_dist, d_val))
@@ -136,14 +144,15 @@ def identify_plant(
     # 功率模型参数辨识（针对全向底盘 60J 缓冲能量工况）
     power_model = {"k_mech": 0.00032, "k_loss": 0.00000095, "p_idle": 10.0}
     if robot_type == 2:
-        # 使用真实历史功率反标定等效功率系数
+        # 使用真实历史功率反标定等效功率系数（使用实际执行器指令）
         est_pairs = []
         for i in range(1, end_fit):
             f = frames[i]
-            if (f.power_24v_mask & 0x02) == 0 or abs(f.cmd_out) < 400:
+            u_act = _actual_actuator_cmd(f)
+            if (f.power_24v_mask & 0x02) == 0 or abs(u_act) < 400:
                 continue
             w_rad = abs(f.measure * 10.0)
-            p_base = 0.00032 * abs(f.cmd_out * w_rad) + 0.00000095 * (f.cmd_out ** 2) + 10.0
+            p_base = 0.00032 * abs(u_act * w_rad) + 0.00000095 * (u_act ** 2) + 10.0
             if p_base > 15.0:
                 est_pairs.append((p_base, f.ref_power_actual))
         if est_pairs:
@@ -602,9 +611,21 @@ def check_replay_consistency(
     cmd_max = 0.0
     peak_ref = 0.0
     dts: List[float] = []
+    clamped_frames = 0
+    power_limited_frames = 0
+    safety_cutoff_frames = 0
+    has_pipeline_fields = False
 
     for k in range(start_index, end_index):
         f = frames[k]
+        if f.aux1 != 0.0 or f.aux2 != 0.0 or f.aux3 != 0.0 or f.aux4 != 0.0:
+            has_pipeline_fields = True
+            if abs(f.aux1 - f.aux2) > 1e-2:
+                clamped_frames += 1
+            if abs(f.aux2 - f.cmd_out) > 1e-2:
+                power_limited_frames += 1
+            if abs(f.cmd_out - f.aux3) > 1e-2:
+                safety_cutoff_frames += 1
         prev_f = frames[k - 1] if (k > start_index or (scope == "select_in_log" and k > 0)) else f
         dt_k = _frame_dt(frames, k, nominal_dt)
         if k > start_index:
@@ -692,6 +713,12 @@ def check_replay_consistency(
         "dt_nominal_ms": round(nominal_dt * 1000.0, 3),
         "dt_mismatch": dt_mismatch,
         "state_info": state_info,
+        "pipeline_summary": {
+            "has_pipeline_fields": has_pipeline_fields,
+            "clamped_frames": clamped_frames,
+            "power_limited_frames": power_limited_frames,
+            "safety_cutoff_frames": safety_cutoff_frames,
+        },
     }
 
 

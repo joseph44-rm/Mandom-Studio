@@ -216,9 +216,13 @@ def _gen_gimbal_crash() -> Path:
         if 2860 <= k < 2920:
             dist_acc += 950.0  # 车身压接缝造成的耦合冲击
 
-        # 每 50ms 及关键截取点保存一份精确的控制器内部状态快照（调用 algo.step 之前）
+        # 每 50ms 及关键截取点保存一份精确的控制器内部状态快照（调用 algo.step 之前，pre_step 语义）
         if k % 50 == 0 or k in (1500, 2000, meta["recommended_fork"], trig_idx):
             ckpts.append(_snapshot_state(k * 1000, 2, state))
+
+        in_motor_rpm = int(max(-32768, min(32767, round(vel / 6.0))))
+        in_power_act = 18.0
+        in_buf_j = 60.0
 
         algo_in.dt = dt
         algo_in.target = target
@@ -226,21 +230,24 @@ def _gen_gimbal_crash() -> Path:
         algo_in.rate = vel
         algo_in.prev_measure = prev_pos
         algo_in.power_limit = 80.0
-        algo_in.power_actual = 22.0
-        algo_in.buffer_energy = 60.0
-        algo_in.motor_rpm = vel * 100.0
+        algo_in.power_actual = in_power_act
+        algo_in.buffer_energy = in_buf_j
+        algo_in.motor_rpm = float(in_motor_rpm)
         algo_in.vision_valid = float(v_valid)
         algo_in.vision_age_ms = float(v_age)
         algo_in.ctrl_mode = 2.0
         algo.step(algo_in, state, param, algo_out)
 
-        cmd = algo_out.cmd_out
+        ctrl_raw = algo_out.p_term + algo_out.i_term + algo_out.d_term
+        ctrl_cmd = algo_out.cmd_out
+        safe_cmd = ctrl_cmd
+        actuator_cmd = safe_cmd
         fault = 0
         if k == 2800:
             fault |= (1 << 3)  # 视觉目标大阶跃
         if 2800 <= k < 2840:
             fault |= (1 << 2)  # 视觉丢帧
-        if abs(cmd) >= 15800.0:
+        if abs(actuator_cmd) >= 15800.0:
             fault |= (1 << 0)  # 过流打满
         if abs(algo_out.i_term) >= 7500.0:
             fault |= (1 << 1)  # 积分饱和
@@ -252,18 +259,18 @@ def _gen_gimbal_crash() -> Path:
             target=target,
             measure=pos,
             rate=vel,
-            cmd_out=cmd,
+            cmd_out=ctrl_cmd,
             p_term=algo_out.p_term,
             i_term=algo_out.i_term,
             d_term=algo_out.d_term,
             motor_raw_angle=int((pos / 360.0) * 8192) % 8192,
-            motor_rpm=int(vel / 6.0),
-            motor_current=int(cmd),
+            motor_rpm=in_motor_rpm,
+            motor_current=int(round(actuator_cmd)),
             motor_temp=42 if k < 2900 else 53,
             power_24v_mask=0x07,
             ref_power_limit=80.0,
-            ref_power_actual=18.0 + abs(cmd) * 0.0012,
-            ref_buffer_energy=60.0,
+            ref_power_actual=in_power_act,
+            ref_buffer_energy=in_buf_j,
             ref_heat=40,
             ref_heat_limit=240,
             vision_target=target if v_valid else frames[-1].vision_target,
@@ -273,10 +280,14 @@ def _gen_gimbal_crash() -> Path:
             rc_ch0=int(target * 6),
             fault_flags=fault,
             aux0=algo_out.aux_out[0],
+            aux1=ctrl_raw,
+            aux2=ctrl_cmd,
+            aux3=safe_cmd,
+            aux4=actuator_cmd,
         ))
 
         prev_pos = pos
-        acc = a_true * cmd - b_true * vel - c_true + dist_acc
+        acc = a_true * actuator_cmd - b_true * vel - c_true + dist_acc
         vel += acc * dt
         pos += vel * dt
 
@@ -338,58 +349,59 @@ def _gen_chassis_power_crash() -> Path:
         if k % 50 == 0 or k in (1500, meta["recommended_fork"], trig_idx):
             ckpts.append(_snapshot_state(k * 1000, 1, state))
 
+        # 严格记录调用 algo.step() 之前的控制器真实输入快照（pre_step）
+        in_rate = 0.0
+        in_power_limit = 80.0
+        in_power_actual = power_act
+        in_buf_j = buf_j
+        in_motor_rpm = int(max(-32768, min(32767, round(speed * 1500.0))))
+
         algo_in.dt = dt
         algo_in.target = target
         algo_in.measure = speed
-        algo_in.rate = 0.0
+        algo_in.rate = in_rate
         algo_in.prev_measure = prev_speed
-        algo_in.power_limit = 80.0
-        algo_in.power_actual = power_act
-        algo_in.buffer_energy = buf_j
-        algo_in.motor_rpm = speed * 1200.0
+        algo_in.power_limit = in_power_limit
+        algo_in.power_actual = in_power_actual
+        algo_in.buffer_energy = in_buf_j
+        algo_in.motor_rpm = float(in_motor_rpm)
         algo_in.vision_valid = 1.0
-        algo_in.vision_age_ms = 5.0
+        algo_in.vision_age_ms = 0.0
         algo_in.ctrl_mode = 1.0
         algo.step(algo_in, state, param, algo_out)
 
-        cmd = 0.0 if (cutoff_timer > 0.0) else algo_out.cmd_out
-        if cutoff_timer > 0.0:
-            cutoff_timer -= dt
-            power_act = 2.0
-        else:
-            power_act = k_mech * abs(cmd * speed * 10.0) + k_loss * (cmd * cmd) + p_idle
+        # 输出流水线严格分层：原始输出 / 限幅输出 / 功率限制输出(cmd_out) / 安全保护输出 / 实际执行器指令
+        ctrl_raw = algo_out.aux_out[1]
+        ctrl_clamped = algo_out.aux_out[2]
+        ctrl_power_limited = algo_out.cmd_out
+        safe_cmd = 0.0 if (cutoff_timer > 0.0) else ctrl_power_limited
+        actuator_cmd = safe_cmd
 
-        buf_j = max(0.0, min(60.0, buf_j + (80.0 - power_act) * dt))
         fault = 0
-        if buf_j < 20.0:
+        if in_buf_j < 20.0:
             fault |= (1 << 4)  # 缓冲能量告急
-        if buf_j <= 0.05 and cutoff_timer <= 0.0:
-            cutoff_timer = 0.5
-            trig_idx = k
-            p24v = 0x05
+        if (p24v & 0x02) == 0:
             fault |= (1 << 5)  # 裁判系统 24V 断电
-        elif (p24v & 0x02) == 0:
-            fault |= (1 << 5)
-        if abs(cmd) >= 14500.0:
+        if abs(actuator_cmd) >= 14500.0:
             fault |= (1 << 0)
 
         frames.append(MandomFrame(
             timestamp_us=k * 1000,
             target=target,
             measure=speed,
-            rate=(speed - prev_speed) / dt,
-            cmd_out=cmd,
+            rate=in_rate,
+            cmd_out=ctrl_power_limited,
             p_term=algo_out.p_term,
             i_term=algo_out.i_term,
             d_term=algo_out.d_term,
             motor_raw_angle=(k * 17) % 8192,
-            motor_rpm=int(speed * 1500),
-            motor_current=int(cmd),
+            motor_rpm=in_motor_rpm,
+            motor_current=int(round(actuator_cmd)),
             motor_temp=48 if k < 2500 else 61,
             power_24v_mask=p24v,
-            ref_power_limit=80.0,
-            ref_power_actual=power_act,
-            ref_buffer_energy=buf_j,
+            ref_power_limit=in_power_limit,
+            ref_power_actual=in_power_actual,
+            ref_buffer_energy=in_buf_j,
             ref_heat=0,
             ref_heat_limit=240,
             vision_target=target,
@@ -400,10 +412,26 @@ def _gen_chassis_power_crash() -> Path:
             vt13_key_mask=0x0001 if k >= 1500 else 0,
             fault_flags=fault,
             aux0=algo_out.aux_out[0],
+            aux1=ctrl_raw,
+            aux2=ctrl_clamped,
+            aux3=safe_cmd,
+            aux4=actuator_cmd,
         ))
 
+        # 执行器驱动与裁判系统功率/60J 缓冲能量在记录完成后推进至下一拍
+        if cutoff_timer > 0.0:
+            cutoff_timer -= dt
+            power_act = 2.0
+        else:
+            power_act = k_mech * abs(actuator_cmd * speed * 10.0) + k_loss * (actuator_cmd * actuator_cmd) + p_idle
+
+        buf_j = max(0.0, min(60.0, buf_j + (in_power_limit - power_act) * dt))
+        if buf_j <= 0.05 and cutoff_timer <= 0.0:
+            cutoff_timer = 0.5
+            trig_idx = k
+
         prev_speed = speed
-        acc = a_true * cmd - b_true * speed - c_true + slope_dist
+        acc = a_true * actuator_cmd - b_true * speed - c_true + slope_dist
         speed = max(0.0, min(5.5, speed + acc * dt))
 
     hdr = MandomHeader(
@@ -457,6 +485,7 @@ def _gen_dm4310_mit_crash() -> Path:
         if k % 50 == 0 or k in (1500, 2000, meta["recommended_fork"], trig_idx):
             ckpts.append(_snapshot_state(k * 1000, 3, state))
 
+        in_motor_rpm = int(max(-32768, min(32767, round(vel * 9.55))))
         algo_in.dt = dt
         algo_in.target = target
         algo_in.measure = pos
@@ -465,12 +494,13 @@ def _gen_dm4310_mit_crash() -> Path:
         algo_in.power_limit = 100.0
         algo_in.power_actual = 30.0
         algo_in.buffer_energy = 60.0
-        algo_in.motor_rpm = vel * 9.55
+        algo_in.motor_rpm = float(in_motor_rpm)
         algo_in.vision_valid = 1.0
         algo_in.vision_age_ms = 2.0
         algo_in.ctrl_mode = 3.0
         algo.step(algo_in, state, param, algo_out)
 
+        ctrl_raw = algo_out.p_term + algo_out.i_term + algo_out.d_term
         cmd = algo_out.cmd_out
         fault = 0
         if k == 2400:
@@ -490,12 +520,12 @@ def _gen_dm4310_mit_crash() -> Path:
             i_term=algo_out.i_term,
             d_term=algo_out.d_term,
             motor_raw_angle=int((pos / (2.0 * math.pi)) * 8192) % 8192,
-            motor_rpm=int(vel * 9.55),
-            motor_current=int(cmd * 500),
+            motor_rpm=in_motor_rpm,
+            motor_current=int(round(cmd * 500)),
             motor_temp=45,
             power_24v_mask=0x07,
             ref_power_limit=100.0,
-            ref_power_actual=24.0 + abs(cmd * vel) * 0.8,
+            ref_power_actual=30.0,
             ref_buffer_energy=60.0,
             ref_heat=0,
             ref_heat_limit=240,
@@ -505,6 +535,10 @@ def _gen_dm4310_mit_crash() -> Path:
             ctrl_mode=3,
             fault_flags=fault,
             aux0=algo_out.aux_out[0],
+            aux1=ctrl_raw,
+            aux2=cmd,
+            aux3=cmd,
+            aux4=cmd,
         ))
 
         prev_pos = pos
@@ -601,9 +635,10 @@ def _gen_robocon_catapult_v2() -> Path:
         vel += acc * dt
         pos += vel * dt
 
-    # 注：valve_cmd 存的是 N·m，在 V2 解码后 cmd_out 为 N·m，因此这里改存等效指令确保闭环同单位一致
+    # V2.0 自描述格式仅保存自定义通道，保持 cmd_out 与 algo_out.cmd_out 完全一致
+    # (在当前示例中 gimbal_yaw_algo 不依赖 motor_rpm/buffer_energy)
     for i in range(n):
-        values_matrix[i][3] = round(values_matrix[i][3] * 500.0, 2)
+        values_matrix[i][3] = round(values_matrix[i][3] * 500.0, 4)
     channels[3] = MandomChannelDesc(name="valve_cmd", unit="raw", role=4, color_idx=3)
 
     hdr = MandomHeader(

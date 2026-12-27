@@ -117,6 +117,38 @@ def main() -> None:
     )
     assert len(ranking) == 4
     print("[PASS] 参数扫描 sweep_parameters() 统一状态恢复接口校验通过")
+    # 5. 强制验收：全部 4 个内置案例均必须通过原始算法一致性自检（含默认分叉点与非快照对齐起点）
+    print("[INFO] 检验全部 4 个内置案例原始算法一致性：")
+    for sid, m in SAMPLE_METADATA.items():
+        shdr, sfrms = load_mandom_file(SAMPLES_DIR / m["filename"])
+        salgo = compile_c_algo(get_sample_code(sid))
+        sparams = m["buggy_params"]
+        sckpts = shdr.checkpoints or []
+        for sidx in (0, m["recommended_fork"], m["recommended_fork"] + 25):
+            sr = check_replay_consistency(
+                sfrms, shdr.sample_rate_hz, shdr.robot_type, salgo, sparams,
+                start_index=sidx, end_index=len(sfrms),
+                checkpoints=sckpts, use_checkpoint=True, scope="select_in_log",
+            )
+            assert sr["level"] == "pass", f"{sid}@{sidx} 未通过: {sr}"
+            assert sr["cmd_rmse"] < 0.05, f"{sid}@{sidx} RMSE 过高: {sr['cmd_rmse']}"
+        # 特别校验底盘功率案例在 24V 断电期间，控制器输出与安全保护/执行器指令已严格分离
+        if sid == "chassis_power":
+            cutoff_frms = [f for f in sfrms if (f.power_24v_mask & 0x02) == 0]
+            assert len(cutoff_frms) > 100, "预期底盘案例包含 24V 断电窗口"
+            assert any(abs(f.cmd_out) > 1000.0 for f in cutoff_frms), "断电期间 cmd_out 应保留控制器计算值"
+            assert all(abs(f.aux3) == 0.0 and abs(f.aux4) == 0.0 and f.motor_current == 0 for f in cutoff_frms), \
+                "断电期间 safe_cmd/actuator_cmd/motor_current 应为 0"
+            ps = check_replay_consistency(
+                sfrms, shdr.sample_rate_hz, shdr.robot_type, salgo, sparams,
+                start_index=m["recommended_fork"], end_index=len(sfrms),
+                checkpoints=sckpts, use_checkpoint=True, scope="select_in_log",
+            )["pipeline_summary"]
+            assert ps["has_pipeline_fields"] and ps["safety_cutoff_frames"] > 100
+            print(f"  [PASS] {sid}: 全起点通过 + 断电分层校验通过 (safety_cutoff_frames={ps['safety_cutoff_frames']})")
+        else:
+            print(f"  [PASS] {sid}: 全起点（0 / {m['recommended_fork']} / {m['recommended_fork'] + 25}）一致性通过")
+
     print("=== 全部统一状态恢复与一致性自检测试通过 ===")
 
 

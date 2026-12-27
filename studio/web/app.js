@@ -690,13 +690,17 @@
       const cls = r.level === "pass" ? "good" : (r.level === "warn" ? "caution" : "warn");
       const icon = r.level === "pass" ? "✅" : (r.level === "warn" ? "⚠️" : "❌");
       const ckText = si.checkpoint_t_ms !== null ? `${(si.checkpoint_t_ms / 1000).toFixed(3)}s` : "无";
+      const ps = r.pipeline_summary || {};
+      const pipeText = ps.has_pipeline_fields
+        ? ` · 限幅${ps.clamped_frames}帧 / 限功率${ps.power_limited_frames}帧 / 安全保护${ps.safety_cutoff_frames}帧`
+        : "";
       card.className = `verdict-card ${cls}`;
       card.innerHTML = `
         <div class="verdict-text">
           <strong>${icon} ${r.verdict}</strong><br />
           <span>场景: ${si.scope_label} · 可信度: <strong>${si.recovery_confidence_label}</strong></span><br />
           <span>来源: ${si.source_label} · 快照: ${ckText} · 预热: ${si.warmup_steps}帧</span><br />
-          <span>语义: ${si.checkpoint_semantics_label} · P=${r.p_rmse} / I=${r.i_rmse} / D=${r.d_rmse}</span><br />
+          <span>语义: ${si.checkpoint_semantics_label} · P=${r.p_rmse} / I=${r.i_rmse} / D=${r.d_rmse}${pipeText}</span><br />
           <span style="opacity:0.88">诊断: ${r.diagnosis}</span>
         </div>`;
     } catch (e) {
