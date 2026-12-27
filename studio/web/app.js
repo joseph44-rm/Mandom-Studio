@@ -256,6 +256,9 @@
     $("code-editor").value = state.code;
     $("compile-error").classList.add("hidden");
     $("compile-status").textContent = "修改后点击上方推演自动热编译";
+    const ckCount = data.header.checkpoint_count || 0;
+    $("ckpt-label").textContent = ckCount > 0 ? `状态快照 Checkpoint (${ckCount}条)` : "状态快照 (当前文件无快照)";
+    $("consistency-card").classList.add("hidden");
 
     buildParamSliders();
     renderEventChips();
@@ -456,6 +459,7 @@
     });
 
     $("btn-run-sim").addEventListener("click", runSimulation);
+    $("btn-verify-replay").addEventListener("click", runConsistencyCheck);
     $("btn-load-buggy").addEventListener("click", () => {
       if (!state.meta) return;
       state.params = structuredClone(state.meta.buggy_params);
@@ -625,6 +629,7 @@
           fork_index: state.forkIdx,
           params: state.params,
           code,
+          use_checkpoint: $("chk-use-checkpoint").checked,
         }),
       });
       const data = await res.json();
@@ -651,12 +656,59 @@
     }
   }
 
+  async function runConsistencyCheck() {
+    if (!state.sampleId) return;
+    const btn = $("btn-verify-replay");
+    btn.disabled = true;
+    btn.textContent = "校验中...";
+    const card = $("consistency-card");
+    card.className = "verdict-card";
+    card.classList.remove("hidden");
+    try {
+      const startIdx = Math.max(0, Math.round(state.forkIdx));
+      const res = await fetch("/api/verify_replay", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          sample_id: state.sampleId,
+          start_index: startIdx,
+          params: state.params,
+          code: $("code-editor").value,
+          use_checkpoint: $("chk-use-checkpoint").checked,
+        }),
+      });
+      const data = await res.json();
+      if (!data.ok) {
+        card.className = "verdict-card warn";
+        card.innerHTML = `<div class="verdict-text">一致性校验失败：${data.error}</div>`;
+        return;
+      }
+      const r = data.report;
+      const cls = r.level === "pass" ? "good" : (r.level === "warn" ? "caution" : "warn");
+      const icon = r.level === "pass" ? "✅" : (r.level === "warn" ? "⚠️" : "❌");
+      card.className = `verdict-card ${cls}`;
+      card.innerHTML = `
+        <div class="verdict-text">
+          <strong>${icon} ${r.verdict}</strong><br />
+          <span>区间 ${(r.start_t_ms / 1000).toFixed(2)}s~${(r.end_t_ms / 1000).toFixed(2)}s · ${r.state_info.source_label}</span><br />
+          <span style="opacity:0.88">P=${r.p_rmse} / I=${r.i_rmse} / D=${r.d_rmse} · 诊断: ${r.diagnosis}</span>
+        </div>`;
+    } catch (e) {
+      card.className = "verdict-card warn";
+      card.innerHTML = `<div class="verdict-text">请求失败：${e.message}</div>`;
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "🔍 一致性自检";
+    }
+  }
+
   function renderMetrics(res) {
     const m = res.metrics;
     const p = res.plant;
+    const si = res.state_info || { source_label: "未知" };
     const vc = $("verdict-card");
     vc.className = "verdict-card " + (m.improved ? "good" : (m.sim_cutoffs > 0 ? "warn" : ""));
-    vc.innerHTML = `<div class="verdict-text"><strong>${m.improved ? "✅" : "ℹ️"} ${m.verdict}</strong><br /><span style="opacity:0.8">辨识: ${p.label} (R²=${p.r2}) · 惯量系数=${p.equiv_inertia}</span></div>`;
+    vc.innerHTML = `<div class="verdict-text"><strong>${m.improved ? "✅" : "ℹ️"} ${m.verdict}</strong><br /><span style="opacity:0.8">辨识: ${p.label} (R²=${p.r2}) · ${si.source_label}</span></div>`;
 
     const rtype = state.header.robot_type;
     const items = [];

@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import math
-from typing import Dict, Any, List, Tuple
+from typing import Dict, Any, List, Tuple, Optional
 
-from blackbox_codec import MandomFrame
+from blackbox_codec import MandomCheckpoint, MandomFrame
 from compiler_sandbox import (
     CompiledAlgo,
     MandomAlgoInput,
@@ -276,6 +276,287 @@ def _compute_metrics(
     }
 
 
+def _apply_checkpoint(state: MandomAlgoState, ckpt: MandomCheckpoint | Dict[str, Any]) -> None:
+    """将 Checkpoint 快照恢复到 MandomAlgoState 结构体（精确复原积分/微分/斜坡/扩展槽）。"""
+    if isinstance(ckpt, dict):
+        state.integral = float(ckpt.get("integral", 0.0))
+        state.prev_err = float(ckpt.get("prev_err", 0.0))
+        state.prev_target = float(ckpt.get("prev_target", 0.0))
+        state.filtered_target = float(ckpt.get("filtered_target", 0.0))
+        state.prev_d = float(ckpt.get("prev_d", 0.0))
+        state.last_out = float(ckpt.get("last_out", 0.0))
+        state.tick = int(ckpt.get("tick", 0))
+        um = ckpt.get("user_mem") or []
+    else:
+        state.integral = float(ckpt.integral)
+        state.prev_err = float(ckpt.prev_err)
+        state.prev_target = float(ckpt.prev_target)
+        state.filtered_target = float(ckpt.filtered_target)
+        state.prev_d = float(ckpt.prev_d)
+        state.last_out = float(ckpt.last_out)
+        state.tick = int(ckpt.tick)
+        um = ckpt.user_mem or []
+    for i in range(8):
+        state.user_mem[i] = float(um[i]) if i < len(um) else 0.0
+
+
+def _find_nearest_checkpoint(
+    frames: List[MandomFrame],
+    target_idx: int,
+    checkpoints: Optional[List[MandomCheckpoint]],
+) -> Tuple[Optional[int], Optional[MandomCheckpoint]]:
+    """查找时间戳 <= frames[target_idx].timestamp_us 的最近 Checkpoint 及其对应帧索引。"""
+    if not checkpoints or not frames:
+        return None, None
+    target_ts = frames[target_idx].timestamp_us
+    best_ck: Optional[MandomCheckpoint] = None
+    for ck in checkpoints:
+        if ck.timestamp_us <= target_ts:
+            if best_ck is None or ck.timestamp_us >= best_ck.timestamp_us:
+                best_ck = ck
+    if best_ck is None:
+        return None, None
+
+    # 找到与 best_ck.timestamp_us 最匹配的帧下标（且不超过 target_idx）
+    best_idx = 0
+    best_diff = abs(frames[0].timestamp_us - best_ck.timestamp_us)
+    for idx in range(target_idx + 1):
+        d = abs(frames[idx].timestamp_us - best_ck.timestamp_us)
+        if d < best_diff:
+            best_diff = d
+            best_idx = idx
+    # 若快照时间戳距离最近帧超过 2 个采样周期，则视作无法精确对齐
+    if len(frames) >= 2:
+        step_us = max(1, frames[1].timestamp_us - frames[0].timestamp_us)
+        if best_diff > step_us * 2:
+            return None, None
+    return best_idx, best_ck
+
+
+def _frame_dt(frames: List[MandomFrame], k: int, nominal_dt: float) -> float:
+    """使用相邻帧真实微秒时间戳间隔作为控制器 dt（兼容降采样/异步帧日志）。"""
+    if k <= 0 or k >= len(frames):
+        return nominal_dt
+    delta_us = frames[k].timestamp_us - frames[k - 1].timestamp_us
+    if delta_us <= 0:
+        return nominal_dt
+    dt_k = delta_us / 1_000_000.0
+    if dt_k > 0.2:
+        return nominal_dt
+    return dt_k
+
+
+def _prepare_controller_state(
+    frames: List[MandomFrame],
+    nominal_dt: float,
+    algo: CompiledAlgo,
+    p_struct: Any,
+    target_index: int,
+    checkpoints: Optional[List[MandomCheckpoint]] = None,
+    initial_checkpoint: Optional[Dict[str, Any]] = None,
+    use_checkpoint: bool = True,
+) -> Tuple[MandomAlgoState, Dict[str, Any]]:
+    """
+    构建 target_index 时刻（调用 algo.step(frame[target_index]) 之前）的控制器状态。
+    优先级：显式 initial_checkpoint > 文件内 <= target_index 的最近 MCKP 快照 > 冷启动从 0 预热。
+    """
+    state = MandomAlgoState()
+    algo_in = MandomAlgoInput()
+    algo_out = MandomAlgoOutput()
+
+    if use_checkpoint and initial_checkpoint is not None:
+        _apply_checkpoint(state, initial_checkpoint)
+        return state, {
+            "source": "explicit_checkpoint",
+            "source_label": "显式注入状态快照",
+            "checkpoint_index": target_index,
+            "checkpoint_t_ms": round(frames[target_index].timestamp_us / 1000.0, 2),
+            "warmup_steps": 0,
+        }
+
+    ck_idx, ck = (None, None)
+    if use_checkpoint:
+        ck_idx, ck = _find_nearest_checkpoint(frames, target_index, checkpoints)
+
+    if ck_idx is not None and ck is not None:
+        _apply_checkpoint(state, ck)
+        start_k = ck_idx
+        source = "checkpoint"
+        label = f"MCKP 状态快照恢复 (@{ck.timestamp_us / 1000.0:.3f}s)"
+        ck_t_ms = round(ck.timestamp_us / 1000.0, 2)
+    else:
+        start_k = 0
+        source = "cold_warmup"
+        label = "冷启动零状态预热（无快照）"
+        ck_t_ms = None
+
+    for k in range(start_k, target_index):
+        f = frames[k]
+        prev_f = frames[k - 1] if k > 0 else f
+        algo_in.dt = _frame_dt(frames, k, nominal_dt)
+        algo_in.target = f.target
+        algo_in.measure = f.measure
+        algo_in.rate = f.rate
+        algo_in.prev_measure = prev_f.measure
+        algo_in.power_limit = f.ref_power_limit
+        algo_in.power_actual = f.ref_power_actual
+        algo_in.buffer_energy = f.ref_buffer_energy
+        algo_in.motor_rpm = float(f.motor_rpm)
+        algo_in.vision_valid = float(f.vision_valid)
+        algo_in.vision_age_ms = float(f.vision_age_ms)
+        algo_in.ctrl_mode = float(f.ctrl_mode)
+        algo.step(algo_in, state, p_struct, algo_out)
+
+    return state, {
+        "source": source,
+        "source_label": label,
+        "checkpoint_index": ck_idx,
+        "checkpoint_t_ms": ck_t_ms,
+        "warmup_steps": max(0, target_index - start_k),
+    }
+
+
+def check_replay_consistency(
+    frames: List[MandomFrame],
+    sample_rate_hz: int,
+    robot_type: int,
+    algo: CompiledAlgo,
+    params: Dict[str, Any],
+    start_index: int = 0,
+    end_index: Optional[int] = None,
+    checkpoints: Optional[List[MandomCheckpoint]] = None,
+    initial_checkpoint: Optional[Dict[str, Any]] = None,
+    use_checkpoint: bool = True,
+) -> Dict[str, Any]:
+    """
+    回放一致性自检：在修改算法前，先用原始算法/参数对 [start_index, end_index) 做开环回放，
+    校验能否精确重现原始控制输出，避免“起点状态丢失”或“降采样失真”误导后续推演结论。
+    """
+    n = len(frames)
+    nominal_dt = 1.0 / max(1, sample_rate_hz)
+    start_index = max(0, min(n - 1, int(start_index)))
+    end_index = n if end_index is None else max(start_index + 1, min(n, int(end_index)))
+
+    # 仅截取用户请求的区间，避免偷看 start_index 之前的帧掩盖冷启动状态丢失！
+    slice_frames = frames[start_index:end_index]
+    slice_ckpts: Optional[List[MandomCheckpoint]] = None
+    if use_checkpoint and checkpoints:
+        t_start = slice_frames[0].timestamp_us
+        t_end = slice_frames[-1].timestamp_us
+        slice_ckpts = [c for c in checkpoints if t_start <= c.timestamp_us <= t_end]
+
+    p_struct = make_param_struct(params)
+    state, state_info = _prepare_controller_state(
+        frames=slice_frames,
+        nominal_dt=nominal_dt,
+        algo=algo,
+        p_struct=p_struct,
+        target_index=0,
+        checkpoints=slice_ckpts,
+        initial_checkpoint=initial_checkpoint,
+        use_checkpoint=use_checkpoint,
+    )
+
+    algo_in = MandomAlgoInput()
+    algo_out = MandomAlgoOutput()
+
+    cmd_sq = p_sq = i_sq = d_sq = 0.0
+    cmd_max = 0.0
+    peak_ref = 0.0
+    dts: List[float] = []
+
+    for k, f in enumerate(slice_frames):
+        prev_f = slice_frames[k - 1] if k > 0 else f
+        dt_k = _frame_dt(slice_frames, k, nominal_dt)
+        if k > 0:
+            dts.append(dt_k)
+        algo_in.dt = dt_k
+        algo_in.target = f.target
+        algo_in.measure = f.measure
+        algo_in.rate = f.rate
+        algo_in.prev_measure = prev_f.measure
+        algo_in.power_limit = f.ref_power_limit
+        algo_in.power_actual = f.ref_power_actual
+        algo_in.buffer_energy = f.ref_buffer_energy
+        algo_in.motor_rpm = float(f.motor_rpm)
+        algo_in.vision_valid = float(f.vision_valid)
+        algo_in.vision_age_ms = float(f.vision_age_ms)
+        algo_in.ctrl_mode = float(f.ctrl_mode)
+
+        algo.step(algo_in, state, p_struct, algo_out)
+
+        err_cmd = algo_out.cmd_out - f.cmd_out
+        cmd_sq += err_cmd * err_cmd
+        p_sq += (algo_out.p_term - f.p_term) ** 2
+        i_sq += (algo_out.i_term - f.i_term) ** 2
+        d_sq += (algo_out.d_term - f.d_term) ** 2
+        if abs(err_cmd) > cmd_max:
+            cmd_max = abs(err_cmd)
+        if abs(f.cmd_out) > peak_ref:
+            peak_ref = abs(f.cmd_out)
+
+    cnt = max(1, len(slice_frames))
+    cmd_rmse = math.sqrt(cmd_sq / cnt)
+    p_rmse = math.sqrt(p_sq / cnt)
+    i_rmse = math.sqrt(i_sq / cnt)
+    d_rmse = math.sqrt(d_sq / cnt)
+    rel_pct = (cmd_rmse / max(1.0, peak_ref)) * 100.0 if peak_ref > 1e-6 else 0.0
+
+    # 检测采样间隔与名义控制周期是否一致（例如将 1kHz 日志降采样至 250Hz）
+    mean_dt = (sum(dts) / len(dts)) if dts else nominal_dt
+    max_dt = max(dts) if dts else nominal_dt
+    dt_mismatch = (mean_dt > nominal_dt * 1.15) or (max_dt > nominal_dt * 1.5)
+
+    # 根因诊断
+    reasons: List[str] = []
+    if state_info["source"] == "cold_warmup" and start_index > 0:
+        reasons.append("起点缺少 Checkpoint 控制器状态快照（正在从 0 冷启动）")
+    if dt_mismatch:
+        reasons.append(f"检测到帧间隔与标称周期不匹配（均值 {mean_dt * 1000:.2f}ms vs 标称 {nominal_dt * 1000:.2f}ms，可能发生降采样或丢帧）")
+    if i_rmse > 1.0 and i_rmse >= max(p_rmse, d_rmse) * 0.5:
+        reasons.append(f"PID 积分项存在显著初值偏差（I项 RMSE={i_rmse:.2f}）")
+    if d_rmse > 1.0:
+        reasons.append(f"微分滤波历史存在偏差（D项 RMSE={d_rmse:.2f}）")
+    if p_rmse > 1.0:
+        reasons.append(f"比例/斜坡规划状态存在偏差（P项 RMSE={p_rmse:.2f}）")
+
+    if cmd_rmse <= 0.5 and cmd_max <= 2.0 and not dt_mismatch:
+        level = "pass"
+        verdict = f"回放一致性通过（输出 RMSE={cmd_rmse:.4f}，最大误差={cmd_max:.4f}），后续算法对比结果可信。"
+    elif cmd_rmse <= 50.0 and rel_pct < 5.0:
+        level = "warn"
+        verdict = f"回放存在偏差（RMSE={cmd_rmse:.2f}，最大误差={cmd_max:.2f}），建议先恢复 Checkpoint 快照或核查采样率。"
+    else:
+        level = "fail"
+        verdict = f"回放一致性未通过（RMSE={cmd_rmse:.2f}，最大误差={cmd_max:.2f}），当前推演对比不可信！"
+
+    if not reasons:
+        if state_info["source"] in ("checkpoint", "explicit_checkpoint"):
+            reasons.append("已通过 Checkpoint 精确恢复控制器内部状态")
+        elif start_index == 0:
+            reasons.append("从录制第 0 帧完整起算，控制器初始状态一致")
+
+    return {
+        "level": level,
+        "verdict": verdict,
+        "diagnosis": "；".join(reasons),
+        "start_index": start_index,
+        "end_index": end_index,
+        "start_t_ms": round(slice_frames[0].timestamp_us / 1000.0, 2),
+        "end_t_ms": round(slice_frames[-1].timestamp_us / 1000.0, 2),
+        "cmd_rmse": round(cmd_rmse, 4),
+        "cmd_max_err": round(cmd_max, 4),
+        "p_rmse": round(p_rmse, 4),
+        "i_rmse": round(i_rmse, 4),
+        "d_rmse": round(d_rmse, 4),
+        "rel_pct": round(rel_pct, 3),
+        "dt_mean_ms": round(mean_dt * 1000.0, 3),
+        "dt_nominal_ms": round(nominal_dt * 1000.0, 3),
+        "dt_mismatch": dt_mismatch,
+        "state_info": state_info,
+    }
+
+
 def simulate_counterfactual(
     frames: List[MandomFrame],
     sample_rate_hz: int,
@@ -285,8 +566,11 @@ def simulate_counterfactual(
     fork_index: int,
     mode: str = "closed_loop",
     plant_cache: Dict[str, Any] | None = None,
+    checkpoints: Optional[List[MandomCheckpoint]] = None,
+    initial_checkpoint: Optional[Dict[str, Any]] = None,
+    use_checkpoint: bool = True,
 ) -> Dict[str, Any]:
-    """执行开环影子重演（shadow）或局部闭环平行宇宙推演（closed_loop）。"""
+    """执行开环影子重演（shadow）或局部闭环平行宇宙推演（closed_loop），优先从 Checkpoint 恢复状态。"""
     n = len(frames)
     dt = 1.0 / max(1, sample_rate_hz)
     fork_index = max(0, min(n - 2, int(fork_index)))
@@ -297,7 +581,6 @@ def simulate_counterfactual(
     pm = plant["power_model"]
 
     p_struct = make_param_struct(params)
-    state = MandomAlgoState()
     algo_in = MandomAlgoInput()
     algo_out = MandomAlgoOutput()
 
@@ -311,28 +594,17 @@ def simulate_counterfactual(
     sim_buf_j: List[float] = [f.ref_buffer_energy for f in frames]
     sim_p24v: List[int] = [f.power_24v_mask for f in frames]
 
-    # 先用分叉点前的真实历史热身控制器状态（保持与真机相同的内部状态起点）
-    for k in range(fork_index):
-        f = frames[k]
-        prev_f = frames[k - 1] if k > 0 else f
-        algo_in.dt = dt
-        algo_in.target = f.target
-        algo_in.measure = f.measure
-        algo_in.rate = f.rate
-        algo_in.prev_measure = prev_f.measure
-        algo_in.power_limit = f.ref_power_limit
-        algo_in.power_actual = f.ref_power_actual
-        algo_in.buffer_energy = f.ref_buffer_energy
-        algo_in.motor_rpm = float(f.motor_rpm)
-        algo_in.vision_valid = float(f.vision_valid)
-        algo_in.vision_age_ms = float(f.vision_age_ms)
-        algo_in.ctrl_mode = float(f.ctrl_mode)
-        algo.step(algo_in, state, p_struct, algo_out)
-        if mode == "shadow":
-            sim_cmd[k] = round(algo_out.cmd_out, 3)
-            sim_p[k] = round(algo_out.p_term, 3)
-            sim_i[k] = round(algo_out.i_term, 3)
-            sim_d[k] = round(algo_out.d_term, 3)
+    # 优先利用 Checkpoint 快照精确恢复分叉点前的控制器状态（避免冷启动丢失积分/滤波/斜坡历史）
+    state, state_info = _prepare_controller_state(
+        frames=frames,
+        nominal_dt=dt,
+        algo=algo,
+        p_struct=p_struct,
+        target_index=fork_index,
+        checkpoints=checkpoints,
+        initial_checkpoint=initial_checkpoint,
+        use_checkpoint=use_checkpoint,
+    )
 
     # 分叉点初始物理状态
     cur_pos = frames[fork_index].measure
@@ -344,7 +616,8 @@ def simulate_counterfactual(
 
     for k in range(fork_index, n):
         f = frames[k]
-        algo_in.dt = dt
+        dt_k = _frame_dt(frames, k, dt)
+        algo_in.dt = dt_k
         algo_in.target = f.target
         if mode == "shadow":
             algo_in.measure = f.measure
@@ -388,11 +661,11 @@ def simulate_counterfactual(
             if cutoff_timer > 0.0:
                 cmd_applied = 0.0
                 p24 = f.power_24v_mask & ~0x02
-                cutoff_timer -= dt
+                cutoff_timer -= dt_k
             else:
                 cmd_applied = cmd_k
             cur_power = _estimate_power(cmd_applied, cur_pos, pm) if (p24 & 0x02) else 2.0
-            cur_buf = max(0.0, min(60.0, cur_buf + (f.ref_power_limit - cur_power) * dt))
+            cur_buf = max(0.0, min(60.0, cur_buf + (f.ref_power_limit - cur_power) * dt_k))
             if cur_buf <= 0.05 and cutoff_timer <= 0.0:
                 # 模拟裁判系统缓冲能量归零引发底盘 24V 断电 0.5s
                 cutoff_timer = 0.5
@@ -402,7 +675,7 @@ def simulate_counterfactual(
             d_k = dist[k]
             prev_pos = cur_pos
             accel = a * cmd_applied - b * cur_pos - c + d_k
-            cur_pos = max(-6.0, min(6.0, cur_pos + accel * dt))
+            cur_pos = max(-6.0, min(6.0, cur_pos + accel * dt_k))
             cur_vel = accel
         else:
             # 旋转关节/云台二阶刚体模型，采用 RK4 四阶龙格库塔积分
@@ -414,12 +687,12 @@ def simulate_counterfactual(
                 return a * cmd_k - b * v_s - c + d_k
 
             k1_p, k1_v = vel0, deriv(vel0)
-            k2_p, k2_v = vel0 + 0.5 * dt * k1_v, deriv(vel0 + 0.5 * dt * k1_v)
-            k3_p, k3_v = vel0 + 0.5 * dt * k2_v, deriv(vel0 + 0.5 * dt * k2_v)
-            k4_p, k4_v = vel0 + dt * k3_v, deriv(vel0 + dt * k3_v)
+            k2_p, k2_v = vel0 + 0.5 * dt_k * k1_v, deriv(vel0 + 0.5 * dt_k * k1_v)
+            k3_p, k3_v = vel0 + 0.5 * dt_k * k2_v, deriv(vel0 + 0.5 * dt_k * k2_v)
+            k4_p, k4_v = vel0 + dt_k * k3_v, deriv(vel0 + dt_k * k3_v)
 
-            cur_pos = pos0 + (dt / 6.0) * (k1_p + 2.0 * k2_p + 2.0 * k3_p + k4_p)
-            cur_vel = vel0 + (dt / 6.0) * (k1_v + 2.0 * k2_v + 2.0 * k3_v + k4_v)
+            cur_pos = pos0 + (dt_k / 6.0) * (k1_p + 2.0 * k2_p + 2.0 * k3_p + k4_p)
+            cur_vel = vel0 + (dt_k / 6.0) * (k1_v + 2.0 * k2_v + 2.0 * k3_v + k4_v)
 
             # 物理保护限幅防止发散时 JSON 出现 NaN/Inf
             max_p = 180.0 if robot_type == 1 else 6.0
@@ -443,6 +716,7 @@ def simulate_counterfactual(
         "compile_ms": algo.compile_ms,
         "cache_hit": algo.cache_hit,
         "fork_index": fork_index,
+        "state_info": state_info,
         "plant": {
             "label": plant["label"],
             "r2": plant["r2"],

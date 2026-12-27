@@ -8,12 +8,28 @@ from typing import Dict, Any, List
 
 from blackbox_codec import (
     MandomChannelDesc,
+    MandomCheckpoint,
     MandomFrame,
     MandomHeader,
     MANDOM_V2_VERSION,
     encode_mandom_v2,
     save_mandom_file,
 )
+
+
+def _snapshot_state(ts_us: int, mode: int, st: MandomAlgoState) -> MandomCheckpoint:
+    return MandomCheckpoint(
+        timestamp_us=ts_us,
+        tick=int(st.tick),
+        state_mode=int(mode),
+        integral=float(st.integral),
+        prev_err=float(st.prev_err),
+        prev_target=float(st.prev_target),
+        filtered_target=float(st.filtered_target),
+        prev_d=float(st.prev_d),
+        last_out=float(st.last_out),
+        user_mem=[float(st.user_mem[i]) for i in range(8)],
+    )
 from compiler_sandbox import (
     MandomAlgoInput,
     MandomAlgoOutput,
@@ -176,6 +192,7 @@ def _gen_gimbal_crash() -> Path:
     pos, vel = 0.0, 0.0
     prev_pos = 0.0
     frames: List[MandomFrame] = []
+    ckpts: List[MandomCheckpoint] = []
     trig_idx = 2950
 
     for k in range(n):
@@ -198,6 +215,10 @@ def _gen_gimbal_crash() -> Path:
         dist_acc = 110.0 * math.sin(2.0 * math.pi * 2.1 * t)
         if 2860 <= k < 2920:
             dist_acc += 950.0  # 车身压接缝造成的耦合冲击
+
+        # 每 50ms 及关键截取点保存一份精确的控制器内部状态快照（调用 algo.step 之前）
+        if k % 50 == 0 or k in (1500, 2000, meta["recommended_fork"], trig_idx):
+            ckpts.append(_snapshot_state(k * 1000, 2, state))
 
         algo_in.dt = dt
         algo_in.target = target
@@ -266,6 +287,7 @@ def _gen_gimbal_crash() -> Path:
         frame_count=len(frames),
         trigger_index=trig_idx,
         scene_name="步兵云台Yaw切目标甩头抽搐",
+        checkpoints=ckpts,
     )
     out_path = SAMPLES_DIR / meta["filename"]
     save_mandom_file(out_path, hdr, frames)
@@ -294,6 +316,7 @@ def _gen_chassis_power_crash() -> Path:
     cutoff_timer = 0.0
     trig_idx = 3100
     frames: List[MandomFrame] = []
+    ckpts: List[MandomCheckpoint] = []
 
     for k in range(n):
         t = k * dt
@@ -311,6 +334,9 @@ def _gen_chassis_power_crash() -> Path:
         p24v = 0x07
         if cutoff_timer > 0.0:
             p24v = 0x05  # bit1 底盘 24V 被裁判系统切断
+
+        if k % 50 == 0 or k in (1500, meta["recommended_fork"], trig_idx):
+            ckpts.append(_snapshot_state(k * 1000, 1, state))
 
         algo_in.dt = dt
         algo_in.target = target
@@ -387,6 +413,7 @@ def _gen_chassis_power_crash() -> Path:
         frame_count=len(frames),
         trigger_index=trig_idx,
         scene_name="全向底盘急加速烧穿60J断电",
+        checkpoints=ckpts,
     )
     out_path = SAMPLES_DIR / meta["filename"]
     save_mandom_file(out_path, hdr, frames)
@@ -410,6 +437,7 @@ def _gen_dm4310_mit_crash() -> Path:
     pos, vel = 0.0, 0.0
     prev_pos = 0.0
     frames: List[MandomFrame] = []
+    ckpts: List[MandomCheckpoint] = []
     trig_idx = 2520
 
     for k in range(n):
@@ -425,6 +453,9 @@ def _gen_dm4310_mit_crash() -> Path:
             bump = 260.0 * math.sin(math.pi * (k - 2400) / 60.0)
         elif 2460 <= k < 2520:
             bump = -140.0 * math.sin(math.pi * (k - 2460) / 60.0)
+
+        if k % 50 == 0 or k in (1500, 2000, meta["recommended_fork"], trig_idx):
+            ckpts.append(_snapshot_state(k * 1000, 3, state))
 
         algo_in.dt = dt
         algo_in.target = target
@@ -488,6 +519,7 @@ def _gen_dm4310_mit_crash() -> Path:
         frame_count=len(frames),
         trigger_index=trig_idx,
         scene_name="DM4310关节MIT过坎冲击震荡",
+        checkpoints=ckpts,
     )
     out_path = SAMPLES_DIR / meta["filename"]
     save_mandom_file(out_path, hdr, frames)
@@ -520,6 +552,7 @@ def _gen_robocon_catapult_v2() -> Path:
     timestamps: List[int] = []
     values_matrix: List[List[float]] = []
     faults: List[int] = []
+    ckpts: List[MandomCheckpoint] = []
 
     for k in range(n):
         t = k * dt
@@ -532,6 +565,9 @@ def _gen_robocon_catapult_v2() -> Path:
 
         air_press = 0.72 - (0.26 * math.exp(-(k - 2020) / 260.0) if k >= 2020 else 0.0)
         dist_acc = 420.0 * math.sin(2.0 * math.pi * 3.0 * t) if (2050 <= k < 2160) else 0.0
+
+        if k % 50 == 0 or k in (1500, meta["recommended_fork"], trig_idx):
+            ckpts.append(_snapshot_state(k * 1000, 1, state))
 
         algo_in.dt = dt
         algo_in.target = target
@@ -579,6 +615,7 @@ def _gen_robocon_catapult_v2() -> Path:
         scene_name="Robocon抛射机构自定义5通道",
         version=MANDOM_V2_VERSION,
         channels=channels,
+        checkpoints=ckpts,
     )
     raw = encode_mandom_v2(hdr, channels, timestamps, values_matrix, faults)
     out_path = SAMPLES_DIR / meta["filename"]

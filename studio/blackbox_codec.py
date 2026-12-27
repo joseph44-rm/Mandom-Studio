@@ -8,11 +8,13 @@ from pathlib import Path
 from typing import List, Dict, Any
 
 MANDOM_MAGIC = b"MNDM"
+MANDOM_CKPT_MAGIC = b"MCKP"
 MANDOM_VERSION = 0x0100
 MANDOM_V2_VERSION = 0x0200
 MANDOM_HEADER_SIZE = 64
 MANDOM_FRAME_SIZE = 96
 MANDOM_V2_DESC_SIZE = 32
+MANDOM_CHECKPOINT_SIZE = 128
 MANDOM_FOOTER_SIZE = 4
 
 # 严格对齐 C 结构体 #pragma pack(push, 1)
@@ -20,11 +22,14 @@ HEADER_STRUCT = struct.Struct("<4sHHBBHIII40s")
 V2_HEADER_STRUCT = struct.Struct("<4sHHBBHIIBBH40s")
 V2_DESC_STRUCT = struct.Struct("<16s8sBB6s")
 FRAME_STRUCT = struct.Struct("<IfffffffhhhBBfffHHfHBBhhhhHH5f")
+CKPT_BLK_HDR_STRUCT = struct.Struct("<4sI")
+CKPT_STRUCT = struct.Struct("<4sIII6d8d")
 
 assert HEADER_STRUCT.size == MANDOM_HEADER_SIZE, f"Header size mismatch: {HEADER_STRUCT.size}"
 assert V2_HEADER_STRUCT.size == MANDOM_HEADER_SIZE, f"V2 Header size mismatch: {V2_HEADER_STRUCT.size}"
 assert V2_DESC_STRUCT.size == MANDOM_V2_DESC_SIZE, f"V2 Desc size mismatch: {V2_DESC_STRUCT.size}"
 assert FRAME_STRUCT.size == MANDOM_FRAME_SIZE, f"Frame size mismatch: {FRAME_STRUCT.size}"
+assert CKPT_STRUCT.size == MANDOM_CHECKPOINT_SIZE, f"Checkpoint size mismatch: {CKPT_STRUCT.size}"
 
 CHANNEL_ROLE_NAMES = {
     0: "普通观测",
@@ -102,6 +107,39 @@ class MandomChannelDesc:
 
 
 @dataclass
+class MandomCheckpoint:
+    """控制器内部持久化状态快照（与 sdk/c/mandom_blackbox.h 的 MandomCheckpoint_t 1:1 对齐）。"""
+    timestamp_us: int
+    tick: int = 0
+    state_mode: int = 0
+    integral: float = 0.0
+    prev_err: float = 0.0
+    prev_target: float = 0.0
+    filtered_target: float = 0.0
+    prev_d: float = 0.0
+    last_out: float = 0.0
+    user_mem: List[float] | None = None
+
+    def to_dict(self) -> Dict[str, Any]:
+        um = list(self.user_mem or [])
+        while len(um) < 8:
+            um.append(0.0)
+        return {
+            "timestamp_us": int(self.timestamp_us),
+            "t_ms": round(self.timestamp_us / 1000.0, 2),
+            "tick": int(self.tick),
+            "state_mode": int(self.state_mode),
+            "integral": self.integral,
+            "prev_err": self.prev_err,
+            "prev_target": self.prev_target,
+            "filtered_target": self.filtered_target,
+            "prev_d": self.prev_d,
+            "last_out": self.last_out,
+            "user_mem": um[:8],
+        }
+
+
+@dataclass
 class MandomHeader:
     robot_type: int
     trigger_reason: int
@@ -113,9 +151,11 @@ class MandomHeader:
     reserved_crc: int = 0
     frame_size: int = MANDOM_FRAME_SIZE
     channels: List[MandomChannelDesc] | None = None
+    checkpoints: List[MandomCheckpoint] | None = None
 
     def to_dict(self) -> Dict[str, Any]:
         ch_list = [c.to_dict() for c in (self.channels or [])]
+        ck_list = self.checkpoints or []
         return {
             "version": f"0x{self.version:04X}",
             "is_v2": self.version == MANDOM_V2_VERSION,
@@ -129,6 +169,8 @@ class MandomHeader:
             "trigger_index": self.trigger_index,
             "scene_name": self.scene_name,
             "channels": ch_list,
+            "checkpoint_count": len(ck_list),
+            "checkpoint_times_ms": [round(c.timestamp_us / 1000.0, 2) for c in ck_list],
         }
 
 
@@ -227,8 +269,94 @@ class MandomFrame:
         return d
 
 
+def encode_checkpoints_block(checkpoints: List[MandomCheckpoint]) -> bytes:
+    """将控制器状态快照列表编码为可选尾部扩展块（MCKP + count + 128B*N + CRC16）。"""
+    if not checkpoints:
+        return b""
+    chunks = [CKPT_BLK_HDR_STRUCT.pack(MANDOM_CKPT_MAGIC, len(checkpoints))]
+    for ck in checkpoints:
+        um = list(ck.user_mem or [])
+        while len(um) < 8:
+            um.append(0.0)
+        chunks.append(CKPT_STRUCT.pack(
+            MANDOM_CKPT_MAGIC,
+            int(ck.timestamp_us),
+            int(ck.tick),
+            int(ck.state_mode),
+            float(ck.integral),
+            float(ck.prev_err),
+            float(ck.prev_target),
+            float(ck.filtered_target),
+            float(ck.prev_d),
+            float(ck.last_out),
+            *[float(x) for x in um[:8]],
+        ))
+    body = b"".join(chunks)
+    crc = crc16_ccitt(body)
+    return body + struct.pack("<HH", crc, 0)
+
+
+def _split_and_decode_checkpoints(data: bytes) -> tuple[bytes, List[MandomCheckpoint]]:
+    """
+    若文件末尾附带 MCKP Checkpoint 扩展块，则安全剥离并校验 CRC16；
+    否则原样返回 data 与空列表，保持与旧版 .mandom 严格字节级兼容。
+    """
+    if len(data) < MANDOM_HEADER_SIZE + MANDOM_FOOTER_SIZE:
+        return data, []
+
+    magic, ver = struct.unpack_from("<4sH", data, 0)
+    if magic != MANDOM_MAGIC:
+        return data, []
+
+    if ver == MANDOM_V2_VERSION:
+        _, _, fsize, ch_count, _, _, fcount, _, _, _, _, _ = V2_HEADER_STRUCT.unpack_from(data, 0)
+        base_len = MANDOM_HEADER_SIZE + ch_count * MANDOM_V2_DESC_SIZE + fcount * fsize + MANDOM_FOOTER_SIZE
+    else:
+        _, _, fsize, _, _, _, fcount, _, _, _ = HEADER_STRUCT.unpack_from(data, 0)
+        base_len = MANDOM_HEADER_SIZE + fcount * fsize + MANDOM_FOOTER_SIZE
+
+    if len(data) <= base_len:
+        return data, []
+
+    tail = data[base_len:]
+    if len(tail) < 12 or tail[:4] != MANDOM_CKPT_MAGIC:
+        return data, []
+
+    _, ck_count = CKPT_BLK_HDR_STRUCT.unpack_from(tail, 0)
+    expected_tail_len = 8 + ck_count * MANDOM_CHECKPOINT_SIZE + 4
+    if len(tail) != expected_tail_len:
+        raise ValueError(f"MCKP 状态快照扩展块长度异常：期望 {expected_tail_len}，实际 {len(tail)}")
+
+    body = tail[:-4]
+    expected_crc, _ = struct.unpack("<HH", tail[-4:])
+    actual_crc = crc16_ccitt(body)
+    if expected_crc != actual_crc:
+        raise ValueError(f"MCKP 状态快照 CRC16 校验失败：期望 0x{expected_crc:04X}，实际 0x{actual_crc:04X}")
+
+    ckpts: List[MandomCheckpoint] = []
+    off = 8
+    for _ in range(ck_count):
+        cm, ts, tick, mode, integ, pe, pt, ft, pd, lo, *um = CKPT_STRUCT.unpack_from(tail, off)
+        off += MANDOM_CHECKPOINT_SIZE
+        if cm != MANDOM_CKPT_MAGIC:
+            raise ValueError("MCKP 单条快照魔数错误")
+        ckpts.append(MandomCheckpoint(
+            timestamp_us=ts,
+            tick=tick,
+            state_mode=mode,
+            integral=integ,
+            prev_err=pe,
+            prev_target=pt,
+            filtered_target=ft,
+            prev_d=pd,
+            last_out=lo,
+            user_mem=list(um),
+        ))
+    return data[:base_len], ckpts
+
+
 def encode_mandom(header: MandomHeader, frames: List[MandomFrame]) -> bytes:
-    """将头与帧列表编码为完整 .mandom 二进制字节流（含 CRC16 校验尾）。"""
+    """将头与帧列表编码为完整 .mandom 二进制字节流（含 CRC16 校验尾及可选 MCKP 快照扩展块）。"""
     name_bytes = header.scene_name.encode("utf-8")[:39]
     name_padded = name_bytes + b"\x00" * (40 - len(name_bytes))
     hdr_bytes = HEADER_STRUCT.pack(
@@ -249,7 +377,7 @@ def encode_mandom(header: MandomHeader, frames: List[MandomFrame]) -> bytes:
     body = b"".join(chunks)
     crc = crc16_ccitt(body)
     footer = struct.pack("<HH", crc, 0)
-    return body + footer
+    return body + footer + encode_checkpoints_block(header.checkpoints or [])
 
 
 def encode_mandom_v2(
@@ -301,13 +429,15 @@ def encode_mandom_v2(
 
     body = b"".join(chunks)
     crc = crc16_ccitt(body)
-    return body + struct.pack("<HH", crc, 0)
+    return body + struct.pack("<HH", crc, 0) + encode_checkpoints_block(header.checkpoints or [])
 
 
 def decode_mandom(data: bytes) -> tuple[MandomHeader, List[MandomFrame]]:
-    """自动识别并解析 V1.0（固定 96B）与 V2.0（自描述自定义通道）.mandom 文件。"""
+    """自动识别并解析 V1.0（固定 96B）、V2.0（自描述自定义通道）及可选 MCKP 状态快照块。"""
     if len(data) < MANDOM_HEADER_SIZE + MANDOM_FOOTER_SIZE:
         raise ValueError("文件长度不足，不是合法的 .mandom 黑匣子文件")
+
+    data, checkpoints = _split_and_decode_checkpoints(data)
 
     body = data[:-MANDOM_FOOTER_SIZE]
     footer = data[-MANDOM_FOOTER_SIZE:]
@@ -378,6 +508,7 @@ def decode_mandom(data: bytes) -> tuple[MandomHeader, List[MandomFrame]]:
             version=MANDOM_V2_VERSION,
             frame_size=fsize,
             channels=channels,
+            checkpoints=checkpoints,
         )
         return header, frames
 
@@ -402,6 +533,7 @@ def decode_mandom(data: bytes) -> tuple[MandomHeader, List[MandomFrame]]:
         reserved_crc=rcrc,
         frame_size=MANDOM_FRAME_SIZE,
         channels=[],
+        checkpoints=checkpoints,
     )
 
     frames = []

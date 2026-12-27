@@ -35,7 +35,7 @@ from demo_generator import (
     ensure_all_samples,
     get_sample_code,
 )
-from sim_engine import simulate_counterfactual, sweep_parameters
+from sim_engine import check_replay_consistency, simulate_counterfactual, sweep_parameters
 
 WEB_DIR = STUDIO_DIR / "web"
 DEFAULT_PORT = 19660
@@ -424,6 +424,8 @@ class MandomHandler(BaseHTTPRequestHandler):
                 params = body.get("params") or meta["buggy_params"]
                 fork_index = int(body.get("fork_index", meta["recommended_fork"]))
                 mode = str(body.get("mode", "closed_loop"))
+                use_checkpoint = bool(body.get("use_checkpoint", True))
+                initial_checkpoint = body.get("initial_checkpoint")
                 if mode not in ("shadow", "closed_loop"):
                     mode = "closed_loop"
 
@@ -436,8 +438,38 @@ class MandomHandler(BaseHTTPRequestHandler):
                     params=params,
                     fork_index=fork_index,
                     mode=mode,
+                    checkpoints=hdr.checkpoints,
+                    initial_checkpoint=initial_checkpoint,
+                    use_checkpoint=use_checkpoint,
                 )
                 self._send_json(200, {"ok": True, "result": result})
+                return
+
+            if path == "/api/verify_replay":
+                sid = str(body.get("sample_id", "gimbal_crash"))
+                hdr, frms, meta, default_code = _load_dataset(sid)
+                source_code = str(body.get("code") or default_code)
+                params = body.get("params") or meta["buggy_params"]
+                start_index = int(body.get("start_index", 0))
+                end_index_raw = body.get("end_index")
+                end_index = int(end_index_raw) if end_index_raw is not None else None
+                use_checkpoint = bool(body.get("use_checkpoint", True))
+                initial_checkpoint = body.get("initial_checkpoint")
+
+                algo = compile_c_algo(source_code)
+                report = check_replay_consistency(
+                    frames=frms,
+                    sample_rate_hz=hdr.sample_rate_hz,
+                    robot_type=hdr.robot_type,
+                    algo=algo,
+                    params=params,
+                    start_index=start_index,
+                    end_index=end_index,
+                    checkpoints=hdr.checkpoints,
+                    initial_checkpoint=initial_checkpoint,
+                    use_checkpoint=use_checkpoint,
+                )
+                self._send_json(200, {"ok": True, "report": report})
                 return
 
             if path == "/api/sweep":

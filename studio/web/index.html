@@ -259,6 +259,18 @@
                 ⏪ 开始时间倒流推演（Mandom）
               </button>
 
+              <div class="ckpt-row">
+                <label class="ckpt-toggle" title="启用后会优先从分叉点/起点之前的最近 MCKP 控制器状态快照恢复内部积分/滤波/斜坡状态">
+                  <input type="checkbox" id="chk-use-checkpoint" checked />
+                  <span id="ckpt-label">状态快照 Checkpoint</span>
+                </label>
+                <button id="btn-verify-replay" class="btn btn-xs btn-secondary" title="在修改代码前，用原始算法回放验证能否重现原始控制输出">
+                  🔍 一致性自检
+                </button>
+              </div>
+
+              <div id="consistency-card" class="verdict-card hidden"></div>
+
               <div id="verdict-card" class="verdict-card">
                 <div class="verdict-text">拖动时间轴选择分叉点，修改参数或 C 代码后点击推演</div>
               </div>

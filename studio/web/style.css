@@ -944,6 +944,30 @@ html, body {
   color: #ffa6ae;
 }
 
+.verdict-card.caution {
+  background: var(--gold-dim);
+  border-color: rgba(245, 196, 81, 0.45);
+  color: #fae094;
+}
+
+.ckpt-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ckpt-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--text-dim);
+  cursor: pointer;
+}
+
+.ckpt-toggle input { accent-color: var(--green); }
+
 .metrics-grid {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
