@@ -34,6 +34,10 @@
           <span class="rail-ico">⏪</span>
           <span>调试台</span>
         </button>
+        <button class="rail-btn" data-page="capture" title="收黑匣子（USB / 串口可靠收包）">
+          <span class="rail-ico">⤓</span>
+          <span>收黑匣子</span>
+        </button>
         <button class="rail-btn" data-page="connect" title="STM32 真机接入">
           <span class="rail-ico">⌁</span>
           <span>接真车</span>
@@ -309,6 +313,98 @@
               </div>
             </div>
           </aside>
+        </div>
+      </section>
+
+      <!-- 页面：收黑匣子（USB CDC / UART 可靠分包接收） -->
+      <section id="page-capture" class="app-page">
+        <div class="subpage-scroll">
+          <h2>收黑匣子（USB CDC / 串口可靠接收）</h2>
+          <p class="subpage-desc">
+            插上机器人 USB / 串口数据线即可一键监听 <code>MXPT</code> 可靠分包协议：自动拆包粘包、CRC16 校验、缺包重传、整包通过后回传 <code>ACK(0xFFFF)</code> 并落盘为 <code>.mandom</code>。
+          </p>
+
+          <div id="cap-pyserial-warn" class="verdict-card warn hidden" style="margin-bottom:12px;">
+            <div class="verdict-text">
+              ⚠️ 未检测到可选依赖 <code>pyserial</code>（不影响离线回放分析）。如需在界面直连 COM 口收包，请先在终端执行：<code>pip install pyserial</code>，然后刷新端口或重启工作台。
+            </div>
+          </div>
+
+          <div class="capture-grid">
+            <div class="panel form-card">
+              <div class="cap-card-head">
+                <h3>串口 / USB 连接</h3>
+                <span id="cap-state-pill" class="status-pill muted">空闲</span>
+              </div>
+
+              <label class="form-field">
+                <span>选择串口设备（COM / ttyACM）</span>
+                <div class="cap-port-row">
+                  <select id="cap-port" class="ctrl-input" style="flex:1;"></select>
+                  <button type="button" id="btn-cap-refresh" class="btn btn-secondary">刷新端口</button>
+                </div>
+                <span id="cap-port-hint" class="muted-text"></span>
+              </label>
+
+              <label class="form-field">
+                <span>波特率（USB CDC 任意值，UART 请与车端一致）</span>
+                <select id="cap-baud" class="ctrl-input">
+                  <option value="115200">115200</option>
+                  <option value="460800">460800</option>
+                  <option value="921600" selected>921600（推荐 UART）</option>
+                  <option value="1500000">1500000</option>
+                  <option value="2000000">2000000</option>
+                </select>
+              </label>
+
+              <label class="cap-check">
+                <input type="checkbox" id="cap-auto-save" checked />
+                <span>校验通过后自动保存到 <code>samples/captures/</code></span>
+              </label>
+              <label class="cap-check">
+                <input type="checkbox" id="cap-auto-open" checked />
+                <span>接收完成后自动跳转到【调试台】打开</span>
+              </label>
+
+              <div class="cap-btn-row">
+                <button type="button" id="btn-cap-start" class="btn btn-run-gold">⤓ 开始监听收包</button>
+                <button type="button" id="btn-cap-stop" class="btn btn-danger-outline" disabled>停止监听</button>
+              </div>
+              <div id="cap-error" class="compile-error hidden"></div>
+            </div>
+
+            <div class="panel proto-card">
+              <div class="cap-card-head">
+                <h3>实时收包进度</h3>
+                <span id="cap-progress-text" class="cap-pct">0.0%</span>
+              </div>
+
+              <div class="cap-progress-bar">
+                <div id="cap-progress-fill" class="cap-progress-fill" style="width:0%;"></div>
+              </div>
+
+              <div class="cap-stats">
+                <div class="cap-stat"><span class="k">会话 ID</span><strong id="cap-session">--</strong></div>
+                <div class="cap-stat"><span class="k">分包进度</span><strong id="cap-pkts">0 / 0</strong></div>
+                <div class="cap-stat"><span class="k">已收字节</span><strong id="cap-bytes">0 B</strong></div>
+                <div class="cap-stat"><span class="k">校验/重传</span><strong id="cap-nacks">0</strong></div>
+              </div>
+
+              <div class="cap-log-head">收包事件日志</div>
+              <pre id="cap-logs" class="cap-logs">等待开始监听...
+提示：也可使用命令行模式 python studio/serial_receiver.py --port COM5</pre>
+            </div>
+          </div>
+
+          <div class="panel proto-card" style="margin-top:12px;">
+            <div class="cap-card-head">
+              <h3>已落盘的黑匣子文件（<span id="cap-file-count">0</span>）</h3>
+              <button type="button" id="btn-cap-refresh-files" class="btn btn-xs btn-secondary">刷新列表</button>
+            </div>
+            <div id="cap-files-wrap" class="cap-files-wrap">
+              <div class="muted-text">暂无已接收文件。收包完成后会自动出现在这里，点击即可进入调试台。</div>
+            </div>
+          </div>
         </div>
       </section>
 

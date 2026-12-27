@@ -37,13 +37,67 @@ from demo_generator import (
     get_sample_code,
 )
 from sim_engine import check_replay_consistency, simulate_counterfactual, sweep_parameters
+from serial_receiver import CAPTURES_DIR, HAS_PYSERIAL, SerialCaptureManager, list_serial_ports
 
 WEB_DIR = STUDIO_DIR / "web"
 DEFAULT_PORT = 19660
 ACTIVE_PORT = DEFAULT_PORT
 
-# 内存缓存已上传的自定义 .mandom 黑匣子
+# 内存缓存已上传或已接收的自定义 .mandom 黑匣子
 UPLOAD_CACHE: Dict[str, Tuple[MandomHeader, List[MandomFrame], Dict[str, Any]]] = {}
+CAPTURE_MANAGER = SerialCaptureManager(captures_dir=CAPTURES_DIR)
+
+
+def _build_upload_payload(filename: str, raw: bytes) -> Dict[str, Any]:
+    """解析 .mandom 并按内容 SHA256 指纹匹配基线（供 /api/upload 与 /api/capture/open 共用）。"""
+    hdr, frms = decode_mandom(raw)
+    uid = f"upload_{uuid.uuid4().hex[:8]}"
+    rec_fork = max(10, min(len(frms) - 2, hdr.trigger_index - int(hdr.sample_rate_hz * 0.5)))
+    raw_sha = hashlib.sha256(raw).hexdigest()
+    matched_sid = None
+    for k_sid, k_meta in SAMPLE_METADATA.items():
+        kp = SAMPLES_DIR / k_meta["filename"]
+        if kp.exists() and hashlib.sha256(kp.read_bytes()).hexdigest() == raw_sha:
+            matched_sid = k_sid
+            break
+
+    fallback_id = matched_sid or (
+        "chassis_power" if hdr.robot_type == 2 else ("dm4310_mit" if hdr.robot_type == 3 else "gimbal_crash")
+    )
+    base_meta = SAMPLE_METADATA[fallback_id]
+    is_bound = matched_sid is not None
+    binding_mode = "content_sha256" if is_bound else "unbound_view_only"
+    warn_prefix = "" if is_bound else "⚠️【未绑定算法/参数基线】该文件尚未绑定工程配置（SHA256 未匹配已知基线），当前默认进入数据查看模式；请先确认控制代码、通道映射与参数快照后再进行验证！"
+    meta = {
+        "id": uid,
+        "filename": filename,
+        "content_sha256": raw_sha[:16],
+        "binding_mode": binding_mode,
+        "title": f"已导入: {hdr.scene_name or filename}",
+        "subtitle": f"{hdr.sample_rate_hz}Hz · {len(frms)} 帧 · CRC16 校验通过 · {'指纹已绑定' if is_bound else '仅查看/待绑定'}",
+        "robot_type": hdr.robot_type,
+        "recommended_fork": rec_fork,
+        "algo_file": base_meta["algo_file"],
+        "binding_verified": is_bound,
+        "binding_warning": warn_prefix,
+        "bug_summary": warn_prefix if warn_prefix else base_meta["bug_summary"],
+        "fix_summary": base_meta["fix_summary"],
+        "param_schema": base_meta["param_schema"],
+        "buggy_params": base_meta["buggy_params"],
+        "fixed_params": base_meta["fixed_params"],
+        "sweep_ranges": base_meta["sweep_ranges"],
+    }
+    UPLOAD_CACHE[uid] = (hdr, frms, meta)
+    events = extract_events(frms, hdr.trigger_index)
+    return {
+        "ok": True,
+        "sample_id": uid,
+        "header": hdr.to_dict(),
+        "meta": meta,
+        "code": get_sample_code(fallback_id),
+        "events": events,
+        "frames": [f.to_compact_dict() for f in frms],
+    }
 
 
 def pick_free_port(start_port: int = DEFAULT_PORT, span: int = 30) -> int:
@@ -593,8 +647,18 @@ class MandomHandler(BaseHTTPRequestHandler):
                     "port": ACTIVE_PORT,
                     "repo": "https://github.com/joseph44-rm/Mandom-Studio",
                     "compiler": get_compiler_info(),
+                    "pyserial_available": HAS_PYSERIAL,
                     "sample_count": len(SAMPLE_METADATA),
                 })
+                return
+
+            if path == "/api/capture/ports":
+                info = list_serial_ports()
+                self._send_json(200, {"ok": True, **info})
+                return
+
+            if path == "/api/capture/status":
+                self._send_json(200, {"ok": True, **CAPTURE_MANAGER.get_status()})
                 return
 
             if path == "/api/samples":
@@ -652,55 +716,34 @@ class MandomHandler(BaseHTTPRequestHandler):
                 filename = str(body.get("filename", "custom.mandom"))
                 b64 = str(body.get("content_b64", ""))
                 raw = base64.b64decode(b64)
-                hdr, frms = decode_mandom(raw)
-                uid = f"upload_{uuid.uuid4().hex[:8]}"
-                rec_fork = max(10, min(len(frms) - 2, hdr.trigger_index - int(hdr.sample_rate_hz * 0.5)))
-                # 彻底移除文件名/场景名猜测：仅按文件内容 SHA256 指纹精确匹配已知基线（改名不影响基线！）
-                raw_sha = hashlib.sha256(raw).hexdigest()
-                matched_sid = None
-                for k_sid, k_meta in SAMPLE_METADATA.items():
-                    kp = SAMPLES_DIR / k_meta["filename"]
-                    if kp.exists() and hashlib.sha256(kp.read_bytes()).hexdigest() == raw_sha:
-                        matched_sid = k_sid
-                        break
+                self._send_json(200, _build_upload_payload(filename, raw))
+                return
 
-                fallback_id = matched_sid or (
-                    "chassis_power" if hdr.robot_type == 2 else ("dm4310_mit" if hdr.robot_type == 3 else "gimbal_crash")
-                )
-                base_meta = SAMPLE_METADATA[fallback_id]
-                is_bound = matched_sid is not None
-                binding_mode = "content_sha256" if is_bound else "unbound_view_only"
-                warn_prefix = "" if is_bound else "⚠️【未绑定算法/参数基线】该文件尚未绑定工程配置（SHA256 未匹配已知基线），当前默认进入数据查看模式；请先确认控制代码、通道映射与参数快照后再进行验证！"
-                meta = {
-                    "id": uid,
-                    "filename": filename,
-                    "content_sha256": raw_sha[:16],
-                    "binding_mode": binding_mode,
-                    "title": f"已导入: {hdr.scene_name or filename}",
-                    "subtitle": f"{hdr.sample_rate_hz}Hz · {len(frms)} 帧 · CRC16 校验通过 · {'指纹已绑定' if is_bound else '仅查看/待绑定'}",
-                    "robot_type": hdr.robot_type,
-                    "recommended_fork": rec_fork,
-                    "algo_file": base_meta["algo_file"],
-                    "binding_verified": is_bound,
-                    "binding_warning": warn_prefix,
-                    "bug_summary": warn_prefix if warn_prefix else base_meta["bug_summary"],
-                    "fix_summary": base_meta["fix_summary"],
-                    "param_schema": base_meta["param_schema"],
-                    "buggy_params": base_meta["buggy_params"],
-                    "fixed_params": base_meta["fixed_params"],
-                    "sweep_ranges": base_meta["sweep_ranges"],
-                }
-                UPLOAD_CACHE[uid] = (hdr, frms, meta)
-                events = extract_events(frms, hdr.trigger_index)
-                self._send_json(200, {
-                    "ok": True,
-                    "sample_id": uid,
-                    "header": hdr.to_dict(),
-                    "meta": meta,
-                    "code": get_sample_code(fallback_id),
-                    "events": events,
-                    "frames": [f.to_compact_dict() for f in frms],
-                })
+            if path == "/api/capture/start":
+                port = str(body.get("port", "")).strip()
+                baud = int(body.get("baudrate", 921600))
+                auto_save = bool(body.get("auto_save", True))
+                st = CAPTURE_MANAGER.start(port=port, baudrate=baud, auto_save=auto_save)
+                self._send_json(200, {"ok": True, **st})
+                return
+
+            if path == "/api/capture/stop":
+                st = CAPTURE_MANAGER.stop()
+                self._send_json(200, {"ok": True, **st})
+                return
+
+            if path == "/api/capture/open":
+                filename = str(body.get("filename", "")).strip()
+                if not filename or "/" in filename or "\\" in filename or ".." in filename:
+                    self._send_json(400, {"ok": False, "error": "非法文件名"})
+                    return
+                cap_root = CAPTURE_MANAGER.captures_dir.resolve()
+                target = (cap_root / filename).resolve()
+                if not str(target).startswith(str(cap_root)) or not target.exists() or not target.is_file():
+                    self._send_json(404, {"ok": False, "error": f"文件不存在: {filename}"})
+                    return
+                raw = target.read_bytes()
+                self._send_json(200, _build_upload_payload(filename, raw))
                 return
 
             if path == "/api/simulate":
@@ -852,6 +895,7 @@ def main() -> None:
     except KeyboardInterrupt:
         print("\n[Mandom-Studio] 应用已安全退出。")
     finally:
+        CAPTURE_MANAGER.stop()
         srv.server_close()
 
 

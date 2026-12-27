@@ -23,6 +23,9 @@
     draggingTimeline: false,
     appInfo: null,
     activeCustomCh: [],
+    captureRunning: false,
+    captureTimer: null,
+    captureLastSeqId: null,
     genMode: "v1",
     v2Channels: [
       { name: "throw_tgt", unit: "deg", role: 1 },
@@ -46,6 +49,7 @@
     const titles = {
       home: "物理世界的 6 秒“Ctrl+Z”与平行宇宙调试应用",
       studio: "全息 3D 还原 · 双线示波器 · C 代码平行宇宙推演",
+      capture: "USB CDC / 串口可靠分包接收并自动保存 .mandom",
       connect: "STM32F4 / H7 极简 C99 黑匣子一键接入代码生成器",
       protocol: "RoboMaster 常见总线、裁判系统与 .mandom 二进制协议速查",
       settings: "独立应用运行状态与桌面打包路线",
@@ -53,8 +57,15 @@
     $("topbar-sub").textContent = titles[pageName] || "";
     if (pageName === "studio") {
       requestAnimationFrame(() => renderAll());
+    } else if (pageName === "capture") {
+      refreshCapturePorts();
+      pollCaptureStatus();
+      ensureCapturePolling();
     } else if (pageName === "connect") {
       refreshSnippet();
+    }
+    if (pageName !== "capture" && !state.captureRunning) {
+      stopCapturePolling();
     }
   }
 
@@ -563,6 +574,12 @@
     $("btn-open-sweep").addEventListener("click", () => $("sweep-modal").classList.remove("hidden"));
     $("btn-close-sweep").addEventListener("click", () => $("sweep-modal").classList.add("hidden"));
     $("btn-exec-sweep").addEventListener("click", runSweep);
+
+    // 收黑匣子视图控制
+    $("btn-cap-refresh").addEventListener("click", refreshCapturePorts);
+    $("btn-cap-refresh-files").addEventListener("click", pollCaptureStatus);
+    $("btn-cap-start").addEventListener("click", startCapture);
+    $("btn-cap-stop").addEventListener("click", stopCapture);
 
     window.addEventListener("resize", () => renderAll());
   }
@@ -1372,6 +1389,230 @@
     ctx.moveTo(px, 2);
     ctx.lineTo(px, h - 2);
     ctx.stroke();
+  }
+
+  // ==========================================
+  // 收黑匣子（USB CDC / 串口可靠分包接收）
+  // ==========================================
+  function ensureCapturePolling() {
+    if (state.captureTimer) return;
+    state.captureTimer = setInterval(() => {
+      if (state.page === "capture" || state.captureRunning) {
+        pollCaptureStatus();
+      } else {
+        stopCapturePolling();
+      }
+    }, 600);
+  }
+
+  function stopCapturePolling() {
+    if (state.captureTimer) {
+      clearInterval(state.captureTimer);
+      state.captureTimer = null;
+    }
+  }
+
+  async function refreshCapturePorts() {
+    try {
+      const res = await fetch("/api/capture/ports");
+      const data = await res.json();
+      const warn = $("cap-pyserial-warn");
+      const sel = $("cap-port");
+      const hint = $("cap-port-hint");
+      const prev = sel.value;
+
+      if (!data.pyserial_available) {
+        warn.classList.remove("hidden");
+        $("btn-cap-start").disabled = true;
+      } else {
+        warn.classList.add("hidden");
+        $("btn-cap-start").disabled = state.captureRunning;
+      }
+
+      sel.innerHTML = "";
+      const ports = data.ports || [];
+      if (!ports.length) {
+        const opt = document.createElement("option");
+        opt.value = "";
+        opt.textContent = "（暂无可用串口）";
+        sel.appendChild(opt);
+      } else {
+        for (const p of ports) {
+          const opt = document.createElement("option");
+          opt.value = p.device;
+          opt.textContent = `${p.device} — ${p.description}`;
+          sel.appendChild(opt);
+        }
+        if (prev && ports.some((p) => p.device === prev)) {
+          sel.value = prev;
+        }
+      }
+      hint.textContent = data.hint || "";
+    } catch (e) {
+      $("cap-port-hint").textContent = "枚举串口失败：" + e.message;
+    }
+  }
+
+  async function startCapture() {
+    const errBox = $("cap-error");
+    errBox.classList.add("hidden");
+    const port = $("cap-port").value;
+    if (!port) {
+      errBox.textContent = "请先选择要监听的串口设备，或点击【刷新端口】重试。";
+      errBox.classList.remove("hidden");
+      return;
+    }
+    try {
+      const res = await fetch("/api/capture/start", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          port,
+          baudrate: parseInt($("cap-baud").value, 10) || 921600,
+          auto_save: $("cap-auto-save").checked,
+        }),
+      });
+      const data = await res.json();
+      if (!data.ok) {
+        errBox.textContent = data.error || "启动监听失败";
+        errBox.classList.remove("hidden");
+        return;
+      }
+      renderCaptureStatus(data);
+      ensureCapturePolling();
+    } catch (e) {
+      errBox.textContent = "启动监听请求失败：" + e.message;
+      errBox.classList.remove("hidden");
+    }
+  }
+
+  async function stopCapture() {
+    try {
+      const res = await fetch("/api/capture/stop", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+      const data = await res.json();
+      if (data.ok) {
+        renderCaptureStatus(data);
+      }
+    } catch (e) {
+      const errBox = $("cap-error");
+      errBox.textContent = "停止监听失败：" + e.message;
+      errBox.classList.remove("hidden");
+    }
+  }
+
+  async function openCapturedFile(filename) {
+    try {
+      const res = await fetch("/api/capture/open", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ filename }),
+      });
+      const data = await res.json();
+      if (!data.ok) {
+        alert("打开黑匣子失败：" + (data.error || "未知错误"));
+        return;
+      }
+      applyLoadedDataset(data);
+      switchPage("studio");
+    } catch (e) {
+      alert("打开黑匣子失败：" + e.message);
+    }
+  }
+
+  async function pollCaptureStatus() {
+    try {
+      const res = await fetch("/api/capture/status");
+      const data = await res.json();
+      if (data.ok) {
+        renderCaptureStatus(data);
+      }
+    } catch (e) {
+      // 忽略瞬时轮询网络异常
+    }
+  }
+
+  function renderCaptureStatus(data) {
+    state.captureRunning = Boolean(data.running);
+    const pill = $("cap-state-pill");
+    const statusMap = {
+      idle: { text: "空闲", cls: "muted" },
+      listening: { text: `监听中 · ${data.port || ""}`, cls: "" },
+      receiving: { text: "正在收包...", cls: "" },
+      completed: { text: "接收完成", cls: "" },
+      error: { text: "异常", cls: "warn" },
+    };
+    const meta = statusMap[data.status] || statusMap.idle;
+    pill.textContent = meta.text;
+    pill.className = "status-pill" + (meta.cls ? " " + meta.cls : "");
+
+    $("btn-cap-start").disabled = state.captureRunning || !data.pyserial_available;
+    $("btn-cap-stop").disabled = !state.captureRunning;
+
+    const pct = Math.max(0, Math.min(100, Number(data.progress_pct || 0)));
+    $("cap-progress-text").textContent = `${pct.toFixed(1)}%`;
+    $("cap-progress-fill").style.width = `${pct}%`;
+    $("cap-session").textContent = data.session_id == null ? "--" : `#${data.session_id}`;
+    $("cap-pkts").textContent = `${data.received_packets || 0} / ${data.total_packets || 0}`;
+    const bytes = Number(data.bytes_rx || 0);
+    $("cap-bytes").textContent = bytes >= 1024 ? `${(bytes / 1024).toFixed(1)} KB` : `${bytes} B`;
+    $("cap-nacks").textContent = String(data.nack_count || 0);
+
+    const errBox = $("cap-error");
+    if (data.last_error && data.status === "error") {
+      errBox.textContent = data.last_error;
+      errBox.classList.remove("hidden");
+    } else if (!data.last_error) {
+      errBox.classList.add("hidden");
+    }
+
+    if (Array.isArray(data.logs) && data.logs.length > 0) {
+      const logEl = $("cap-logs");
+      const atBottom = logEl.scrollTop + logEl.clientHeight >= logEl.scrollHeight - 24;
+      logEl.textContent = data.logs.join("\n");
+      if (atBottom) logEl.scrollTop = logEl.scrollHeight;
+    }
+
+    const files = data.files || [];
+    $("cap-file-count").textContent = String(files.length);
+    const wrap = $("cap-files-wrap");
+    if (!files.length) {
+      wrap.innerHTML = `<div class="muted-text">暂无已接收文件。收包完成后会自动出现在这里，点击即可进入调试台。</div>`;
+    } else {
+      const tbl = document.createElement("table");
+      tbl.className = "sweep-table";
+      tbl.innerHTML = `<thead><tr><th>文件名</th><th>大小</th><th>接收时间</th><th>操作</th></tr></thead><tbody></tbody>`;
+      const tb = tbl.querySelector("tbody");
+      files.forEach((f) => {
+        const tr = document.createElement("tr");
+        const tdName = document.createElement("td");
+        tdName.textContent = f.filename;
+        const tdSize = document.createElement("td");
+        tdSize.textContent = `${f.size_kb} KB`;
+        const tdTime = document.createElement("td");
+        tdTime.textContent = f.mtime_str;
+        const tdAct = document.createElement("td");
+        const btn = document.createElement("button");
+        btn.className = "btn btn-xs btn-green-outline";
+        btn.textContent = "打开调试";
+        btn.addEventListener("click", () => openCapturedFile(f.filename));
+        tdAct.appendChild(btn);
+        tr.append(tdName, tdSize, tdTime, tdAct);
+        tb.appendChild(tr);
+      });
+      wrap.innerHTML = "";
+      wrap.appendChild(tbl);
+    }
+
+    // 检测到新收完的 .mandom 文件且勾选了“自动跳转到调试台”
+    const seqId = Number(data.latest_seq_id || 0);
+    if (state.captureLastSeqId === null) {
+      state.captureLastSeqId = seqId;
+    } else if (seqId > state.captureLastSeqId) {
+      state.captureLastSeqId = seqId;
+      if (data.latest_file && $("cap-auto-open").checked) {
+        openCapturedFile(data.latest_file);
+      }
+    }
   }
 
   init();

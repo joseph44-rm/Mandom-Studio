@@ -1226,3 +1226,138 @@ html, body {
 
 .sweep-table th { color: var(--text-dim); font-family: var(--font-ui); font-size: 11px; }
 .sweep-table tr:first-child td { color: var(--green); font-weight: 600; }
+
+/* 收黑匣子专属视图 */
+.capture-grid {
+  display: grid;
+  grid-template-columns: 380px 1fr;
+  gap: 12px;
+}
+
+.cap-card-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.cap-card-head h3 {
+  font-size: 13.5px;
+  color: #fff;
+}
+
+.cap-port-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.cap-check {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  color: var(--text-dim);
+  cursor: pointer;
+}
+
+.cap-check input {
+  accent-color: var(--gold);
+}
+
+.cap-btn-row {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.cap-pct {
+  font-family: var(--font-mono);
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--gold);
+}
+
+.cap-progress-bar {
+  width: 100%;
+  height: 10px;
+  border-radius: 999px;
+  background: #0a0e14;
+  border: 1px solid var(--border);
+  overflow: hidden;
+}
+
+.cap-progress-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #f5c451 0%, #22d3a6 100%);
+  transition: width 0.2s ease;
+}
+
+.cap-stats {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 8px;
+}
+
+.cap-stat {
+  background: #0b1017;
+  border: 1px solid var(--border-soft);
+  border-radius: 8px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.cap-stat .k {
+  font-size: 10.5px;
+  color: var(--text-dim);
+}
+
+.cap-stat strong {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  color: var(--text);
+}
+
+.cap-log-head {
+  font-size: 11px;
+  color: var(--text-dim);
+  margin-top: 2px;
+}
+
+.cap-logs {
+  min-height: 148px;
+  max-height: 210px;
+  overflow-y: auto;
+  background: #080c12;
+  border: 1px solid var(--border-soft);
+  border-radius: 6px;
+  padding: 9px 10px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.55;
+  color: #cfe0f5;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.cap-files-wrap {
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.cap-files-wrap .sweep-table tr:first-child td {
+  color: var(--text);
+  font-weight: 400;
+}
+
+@media (max-width: 980px) {
+  .capture-grid {
+    grid-template-columns: 1fr;
+  }
+  .cap-stats {
+    grid-template-columns: repeat(2, 1fr);
+  }
+}
