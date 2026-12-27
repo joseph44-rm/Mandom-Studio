@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Mandom-Studio | 物理世界的 6 秒 Ctrl+Z 时空调试器</title>
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <div id="drop-overlay" class="drop-overlay hidden">
+    <div class="drop-card">
+      <div class="drop-icon">⏪</div>
+      <h2>松开即可导入 .mandom 黑匣子文件</h2>
+      <p>自动执行 CRC16 校验并还原全息时空时间轴</p>
+    </div>
+  </div>
+
+  <!-- 顶部导航栏 -->
+  <header class="topbar">
+    <div class="brand">
+      <svg class="brand-logo" viewBox="0 0 36 36" fill="none" aria-hidden="true">
+        <circle cx="18" cy="18" r="15" stroke="#f5c451" stroke-width="2.2" />
+        <path d="M18 8v10l-6 4" stroke="#f5c451" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" />
+        <path d="M8.5 11.5A12 12 0 1 1 6 19" stroke="#22d3a6" stroke-width="1.8" stroke-dasharray="3 2" />
+        <polygon points="5.5,14 9.5,12 7.5,17" fill="#f5c451" />
+      </svg>
+      <div>
+        <div class="brand-title">Mandom-Studio <span class="badge-tag">RM/RC</span></div>
+        <div class="brand-sub">物理世界的 6 秒“Ctrl+Z”与时空调试工作台</div>
+      </div>
+    </div>
+
+    <div class="topbar-controls">
+      <label class="select-wrap">
+        <span>实战样本</span>
+        <select id="sample-select"></select>
+      </label>
+
+      <label class="btn btn-secondary file-btn">
+        导入 .mandom
+        <input id="file-input" type="file" accept=".mandom,.bin" hidden />
+      </label>
+
+      <button id="btn-open-sweep" class="btn btn-secondary">批量自动调参</button>
+    </div>
+
+    <div class="topbar-status">
+      <span id="cc-badge" class="status-pill">正在检测编译器...</span>
+      <span class="status-pill muted">协议 MNDM V1.0</span>
+    </div>
+  </header>
+
+  <!-- 主工作区 -->
+  <div class="workspace">
+    <!-- 左侧：3D 视图 + 示波器 + 底部时间轴 -->
+    <main class="main-stage">
+      <section class="visual-row">
+        <!-- 3D 简化车体姿态预览 -->
+        <div class="panel panel-3d">
+          <div class="panel-header">
+            <div class="panel-title">全息 3D 现场还原</div>
+            <div class="legend-inline">
+              <span class="lg red">真实历史</span>
+              <span class="lg green">平行宇宙</span>
+            </div>
+          </div>
+          <div class="canvas-wrap">
+            <canvas id="canvas-3d"></canvas>
+            <div id="hud-overlay" class="hud-overlay"></div>
+          </div>
+        </div>
+
+        <!-- 双线对比高速示波器 -->
+        <div class="panel panel-scope">
+          <div class="panel-header">
+            <div class="scope-tabs" id="scope-tabs">
+              <button class="tab-btn active" data-view="tracking">主跟踪曲线</button>
+              <button class="tab-btn" data-view="output">输出与 P/I/D</button>
+              <button class="tab-btn" data-view="power">功率与 60J 缓冲</button>
+              <button class="tab-btn" data-view="vision">速率与视觉延迟</button>
+            </div>
+            <div class="legend-inline">
+              <span class="lg cyan">目标</span>
+              <span class="lg red">真实</span>
+              <span class="lg green">推演</span>
+              <span class="lg gold">分叉点</span>
+            </div>
+          </div>
+          <div class="canvas-wrap">
+            <canvas id="canvas-scope"></canvas>
+            <div id="scope-tooltip" class="scope-tooltip hidden"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 底部剪辑软件式多轨时间轴 -->
+      <section class="panel timeline-dock">
+        <div class="timeline-toolbar">
+          <div class="play-controls">
+            <button id="btn-step-back" class="icon-btn" title="上一帧 (←)">⏮</button>
+            <button id="btn-play" class="icon-btn primary" title="播放/暂停 (Space)">▶</button>
+            <button id="btn-step-fwd" class="icon-btn" title="下一帧 (→)">⏭</button>
+            <select id="speed-select" class="mini-select" title="回放倍速">
+              <option value="0.1">0.1x</option>
+              <option value="0.25" selected>0.25x</option>
+              <option value="0.5">0.5x</option>
+              <option value="1">1.0x</option>
+            </select>
+            <button id="btn-set-fork" class="btn btn-gold-outline" title="将当前播放头设为平行宇宙分叉点">
+              ◆ 设为分叉点
+            </button>
+          </div>
+          <div id="telemetry-bar" class="telemetry-bar"></div>
+        </div>
+
+        <div class="timeline-tracks-wrap">
+          <canvas id="canvas-timeline"></canvas>
+        </div>
+
+        <div id="event-chips" class="event-chips"></div>
+      </section>
+    </main>
+
+    <!-- 右侧检查器：病灶诊断 / 推演控制 / 参数热调 / C 代码编辑器 -->
+    <aside class="inspector-pane">
+      <div class="panel info-card">
+        <div class="info-head">
+          <span id="scene-title" class="scene-title">加载中...</span>
+          <span id="robot-badge" class="badge-mini">--</span>
+        </div>
+        <p id="scene-bug" class="scene-desc">--</p>
+      </div>
+
+      <div class="panel sim-control-card">
+        <div class="mode-row">
+          <label class="mode-radio">
+            <input type="radio" name="sim-mode" value="closed_loop" checked />
+            <span>闭环平行宇宙<br /><small>辨识动力学 + RK4 推演</small></span>
+          </label>
+          <label class="mode-radio">
+            <input type="radio" name="sim-mode" value="shadow" />
+            <span>开环影子重演<br /><small>零模型误差对比输出</small></span>
+          </label>
+        </div>
+
+        <button id="btn-run-sim" class="btn btn-run-gold">
+          ⏪ 开始时间倒流推演（Mandom）
+        </button>
+
+        <div id="verdict-card" class="verdict-card">
+          <div class="verdict-text">拖动时间轴选择分叉点，修改参数或 C 代码后点击推演</div>
+        </div>
+
+        <div id="metrics-grid" class="metrics-grid"></div>
+      </div>
+
+      <div class="panel editor-card">
+        <div class="inspector-tabs">
+          <button class="itab-btn active" data-itab="params">参数热调</button>
+          <button class="itab-btn" data-itab="code">C 控制代码</button>
+        </div>
+
+        <div id="itab-params" class="itab-body active">
+          <div class="quick-actions">
+            <button id="btn-load-buggy" class="btn btn-xs btn-danger-outline">恢复翻车原参</button>
+            <button id="btn-load-fixed" class="btn btn-xs btn-green-outline">✨ 填入参考修复参数</button>
+          </div>
+          <div id="param-sliders" class="param-sliders"></div>
+          <div id="fix-hint" class="fix-hint"></div>
+        </div>
+
+        <div id="itab-code" class="itab-body">
+          <div class="code-toolbar">
+            <span id="code-filename" class="code-filename">algo.c</span>
+            <span id="compile-status" class="compile-status">修改后点击上方推演自动热编译</span>
+          </div>
+          <div class="code-editor-wrap">
+            <textarea id="code-editor" spellcheck="false"></textarea>
+          </div>
+          <div id="compile-error" class="compile-error hidden"></div>
+        </div>
+      </div>
+    </aside>
+  </div>
+
+  <!-- 批量自动调参弹窗 -->
+  <div id="sweep-modal" class="modal-backdrop hidden">
+    <div class="modal-box">
+      <div class="modal-header">
+        <div>
+          <h3>离线批量自动调参（网格扫描）</h3>
+          <p class="modal-sub">基于当前真实黑匣子切片与系统辨识模型，自动评估多组参数并排序</p>
+        </div>
+        <button id="btn-close-sweep" class="icon-btn">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="sweep-action-row">
+          <button id="btn-exec-sweep" class="btn btn-run-gold">开始扫描当前样本参数</button>
+          <span id="sweep-status" class="muted-text"></span>
+        </div>
+        <div id="sweep-results" class="sweep-results"></div>
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

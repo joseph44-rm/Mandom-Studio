@@ -1,0 +1,1069 @@
+(() => {
+  "use strict";
+
+  const state = {
+    samples: [],
+    sampleId: null,
+    header: null,
+    meta: null,
+    frames: [],
+    events: [],
+    code: "",
+    params: {},
+    simResult: null,
+    simMode: "closed_loop",
+    scopeView: "tracking",
+    playIdx: 0,
+    forkIdx: 0,
+    playing: false,
+    speed: 0.25,
+    lastRaf: 0,
+    hoverIdx: -1,
+    draggingTimeline: false,
+  };
+
+  const $ = (id) => document.getElementById(id);
+
+  // ==========================================
+  // 初始化与数据加载
+  // ==========================================
+  async function init() {
+    bindEvents();
+    await loadInfo();
+    await loadSamplesList();
+    if (state.samples.length > 0) {
+      await loadSample(state.samples[0].id);
+    }
+    requestAnimationFrame(loop);
+  }
+
+  async function loadInfo() {
+    try {
+      const res = await fetch("/api/info");
+      const data = await res.json();
+      const pill = $("cc-badge");
+      if (data.ok && data.compiler && data.compiler.available) {
+        pill.textContent = `热编译就绪 · ${data.compiler.version}`;
+        pill.classList.remove("warn");
+      } else {
+        pill.textContent = "未检测到 GCC/Clang 编译器";
+        pill.classList.add("warn");
+      }
+    } catch (e) {
+      $("cc-badge").textContent = "后端未连接";
+      $("cc-badge").classList.add("warn");
+    }
+  }
+
+  async function loadSamplesList() {
+    const res = await fetch("/api/samples");
+    const data = await res.json();
+    state.samples = data.samples || [];
+    const sel = $("sample-select");
+    sel.innerHTML = "";
+    for (const s of state.samples) {
+      const opt = document.createElement("option");
+      opt.value = s.id;
+      opt.textContent = s.title;
+      sel.appendChild(opt);
+    }
+  }
+
+  async function loadSample(id) {
+    state.playing = false;
+    updatePlayBtn();
+    const res = await fetch(`/api/sample?id=${encodeURIComponent(id)}`);
+    const data = await res.json();
+    if (!data.ok) {
+      alert("加载样本失败：" + data.error);
+      return;
+    }
+    applyLoadedDataset(data);
+  }
+
+  function applyLoadedDataset(data) {
+    state.sampleId = data.sample_id;
+    state.header = data.header;
+    state.meta = data.meta;
+    state.frames = data.frames || [];
+    state.events = data.events || [];
+    state.code = data.code || "";
+    state.params = structuredClone(data.meta.buggy_params || {});
+    state.simResult = null;
+    state.forkIdx = Math.max(0, Math.min(state.frames.length - 2, data.meta.recommended_fork || 0));
+    state.playIdx = state.forkIdx;
+
+    $("sample-select").value = state.samples.some((s) => s.id === data.sample_id) ? data.sample_id : "";
+    $("scene-title").textContent = data.meta.title;
+    $("robot-badge").textContent = data.header.robot_type_name.split("（")[0];
+    $("scene-bug").textContent = data.meta.bug_summary;
+    $("fix-hint").textContent = `💡 参考修复思路：${data.meta.fix_summary}`;
+    $("code-filename").textContent = data.meta.algo_file || "algo.c";
+    $("code-editor").value = state.code;
+    $("compile-error").classList.add("hidden");
+    $("compile-status").textContent = "修改后点击上方推演自动热编译";
+
+    buildParamSliders();
+    renderEventChips();
+    resetVerdict();
+    renderAll();
+  }
+
+  function resetVerdict() {
+    const vc = $("verdict-card");
+    vc.className = "verdict-card";
+    vc.innerHTML = `<div class="verdict-text">已定位推荐分叉点 <strong>${frameTimeStr(state.forkIdx)}</strong>。可先点击【✨ 填入参考修复参数】或直接修改 C 代码后推演。</div>`;
+    $("metrics-grid").innerHTML = "";
+  }
+
+  function frameTimeStr(idx) {
+    const f = state.frames[idx];
+    return f ? `${(f.t / 1000).toFixed(3)}s` : "0.000s";
+  }
+
+  // ==========================================
+  // 参数滑块动态构建
+  // ==========================================
+  function getParamVal(key) {
+    if (key.startsWith("aux")) {
+      const i = parseInt(key.slice(3), 10);
+      return (state.params.aux && state.params.aux[i]) || 0;
+    }
+    return state.params[key] ?? 0;
+  }
+
+  function setParamVal(key, val) {
+    if (key.startsWith("aux")) {
+      const i = parseInt(key.slice(3), 10);
+      if (!state.params.aux) state.params.aux = [0, 0, 0, 0, 0, 0, 0, 0];
+      state.params.aux[i] = val;
+    } else {
+      state.params[key] = val;
+    }
+  }
+
+  function buildParamSliders() {
+    const box = $("param-sliders");
+    box.innerHTML = "";
+    const schema = (state.meta && state.meta.param_schema) || [];
+    for (const item of schema) {
+      const val = getParamVal(item.key);
+      const wrap = document.createElement("div");
+      wrap.className = "slider-item";
+      wrap.innerHTML = `
+        <div class="slider-head">
+          <span>${item.label}</span>
+          <span id="val-${item.key}">${val}</span>
+        </div>
+        <input id="sl-${item.key}" type="range" min="${item.min}" max="${item.max}" step="${item.step}" value="${val}" />
+      `;
+      const input = wrap.querySelector("input");
+      input.addEventListener("input", () => {
+        const num = parseFloat(input.value);
+        setParamVal(item.key, num);
+        wrap.querySelector(`#val-${item.key}`).textContent = num;
+      });
+      box.appendChild(wrap);
+    }
+  }
+
+  function syncSliders() {
+    const schema = (state.meta && state.meta.param_schema) || [];
+    for (const item of schema) {
+      const v = getParamVal(item.key);
+      const sl = $(`sl-${item.key}`);
+      const lbl = $(`val-${item.key}`);
+      if (sl) sl.value = v;
+      if (lbl) lbl.textContent = v;
+    }
+  }
+
+  // ==========================================
+  // 事件绑定
+  // ==========================================
+  function bindEvents() {
+    $("sample-select").addEventListener("change", (e) => {
+      if (e.target.value) loadSample(e.target.value);
+    });
+
+    $("file-input").addEventListener("change", (e) => {
+      const f = e.target.files[0];
+      if (f) handleUploadFile(f);
+      e.target.value = "";
+    });
+
+    // 全窗口拖拽上传 .mandom
+    window.addEventListener("dragover", (e) => {
+      e.preventDefault();
+      $("drop-overlay").classList.remove("hidden");
+    });
+    $("drop-overlay").addEventListener("dragleave", () => {
+      $("drop-overlay").classList.add("hidden");
+    });
+    window.addEventListener("drop", (e) => {
+      e.preventDefault();
+      $("drop-overlay").classList.add("hidden");
+      const f = e.dataTransfer && e.dataTransfer.files[0];
+      if (f) handleUploadFile(f);
+    });
+
+    // 示波器频道切换
+    document.querySelectorAll("#scope-tabs .tab-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll("#scope-tabs .tab-btn").forEach((b) => b.classList.remove("active"));
+        btn.classList.add("active");
+        state.scopeView = btn.dataset.view;
+        drawScope();
+      });
+    });
+
+    // 右侧检查器 Tab 切换
+    document.querySelectorAll(".itab-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll(".itab-btn").forEach((b) => b.classList.remove("active"));
+        document.querySelectorAll(".itab-body").forEach((p) => p.classList.remove("active"));
+        btn.classList.add("active");
+        $(`itab-${btn.dataset.itab}`).classList.add("active");
+      });
+    });
+
+    // 推演模式
+    document.querySelectorAll('input[name="sim-mode"]').forEach((r) => {
+      r.addEventListener("change", (e) => {
+        state.simMode = e.target.value;
+      });
+    });
+
+    $("btn-run-sim").addEventListener("click", runSimulation);
+    $("btn-load-buggy").addEventListener("click", () => {
+      if (!state.meta) return;
+      state.params = structuredClone(state.meta.buggy_params);
+      syncSliders();
+      runSimulation();
+    });
+    $("btn-load-fixed").addEventListener("click", () => {
+      if (!state.meta) return;
+      state.params = structuredClone(state.meta.fixed_params);
+      syncSliders();
+      runSimulation();
+    });
+
+    // 播放控制
+    $("btn-play").addEventListener("click", () => {
+      state.playing = !state.playing;
+      updatePlayBtn();
+    });
+    $("btn-step-back").addEventListener("click", () => stepFrame(-1));
+    $("btn-step-fwd").addEventListener("click", () => stepFrame(1));
+    $("speed-select").addEventListener("change", (e) => {
+      state.speed = parseFloat(e.target.value) || 0.25;
+    });
+    $("btn-set-fork").addEventListener("click", () => {
+      state.forkIdx = Math.max(0, Math.min(state.frames.length - 2, Math.round(state.playIdx)));
+      renderAll();
+    });
+
+    // 键盘快捷键
+    window.addEventListener("keydown", (e) => {
+      if (e.target.tagName === "TEXTAREA" || e.target.tagName === "INPUT") return;
+      if (e.code === "Space") {
+        e.preventDefault();
+        state.playing = !state.playing;
+        updatePlayBtn();
+      } else if (e.code === "ArrowLeft") {
+        e.preventDefault();
+        stepFrame(e.shiftKey ? -20 : -1);
+      } else if (e.code === "ArrowRight") {
+        e.preventDefault();
+        stepFrame(e.shiftKey ? 20 : 1);
+      }
+    });
+
+    // Code editor Tab 缩进支持
+    $("code-editor").addEventListener("keydown", (e) => {
+      if (e.key === "Tab") {
+        e.preventDefault();
+        const ta = e.target;
+        const s = ta.selectionStart;
+        const end = ta.selectionEnd;
+        ta.value = ta.value.substring(0, s) + "    " + ta.value.substring(end);
+        ta.selectionStart = ta.selectionEnd = s + 4;
+      }
+    });
+
+    // 时间轴拖拽与点击
+    const tl = $("canvas-timeline");
+    tl.addEventListener("mousedown", (e) => {
+      state.draggingTimeline = true;
+      seekByCanvasX(tl, e.clientX);
+    });
+    window.addEventListener("mousemove", (e) => {
+      if (state.draggingTimeline) seekByCanvasX(tl, e.clientX);
+    });
+    window.addEventListener("mouseup", () => {
+      state.draggingTimeline = false;
+    });
+
+    // 示波器悬停与点击跳转
+    const sc = $("canvas-scope");
+    sc.addEventListener("mousemove", (e) => {
+      if (!state.frames.length) return;
+      const rect = sc.getBoundingClientRect();
+      const padL = 52, padR = 16;
+      const ratio = (e.clientX - rect.left - padL) / Math.max(1, rect.width - padL - padR);
+      if (ratio >= 0 && ratio <= 1) {
+        state.hoverIdx = Math.round(ratio * (state.frames.length - 1));
+        updateTooltip(e.clientX - rect.left, e.clientY - rect.top);
+      } else {
+        state.hoverIdx = -1;
+        $("scope-tooltip").classList.add("hidden");
+      }
+      drawScope();
+    });
+    sc.addEventListener("mouseleave", () => {
+      state.hoverIdx = -1;
+      $("scope-tooltip").classList.add("hidden");
+      drawScope();
+    });
+    sc.addEventListener("click", (e) => {
+      if (!state.frames.length) return;
+      const rect = sc.getBoundingClientRect();
+      const padL = 52, padR = 16;
+      const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left - padL) / Math.max(1, rect.width - padL - padR)));
+      state.playIdx = Math.round(ratio * (state.frames.length - 1));
+      renderAll();
+    });
+
+    // 批量自动调参弹窗
+    $("btn-open-sweep").addEventListener("click", () => $("sweep-modal").classList.remove("hidden"));
+    $("btn-close-sweep").addEventListener("click", () => $("sweep-modal").classList.add("hidden"));
+    $("btn-exec-sweep").addEventListener("click", runSweep);
+
+    window.addEventListener("resize", () => renderAll());
+  }
+
+  function stepFrame(delta) {
+    if (!state.frames.length) return;
+    state.playing = false;
+    updatePlayBtn();
+    state.playIdx = Math.max(0, Math.min(state.frames.length - 1, Math.round(state.playIdx) + delta));
+    renderAll();
+  }
+
+  function updatePlayBtn() {
+    $("btn-play").textContent = state.playing ? "⏸" : "▶";
+  }
+
+  function seekByCanvasX(canvas, clientX) {
+    if (!state.frames.length) return;
+    const rect = canvas.getBoundingClientRect();
+    const padL = 68, padR = 14;
+    const ratio = Math.max(0, Math.min(1, (clientX - rect.left - padL) / Math.max(1, rect.width - padL - padR)));
+    state.playIdx = Math.round(ratio * (state.frames.length - 1));
+    renderAll();
+  }
+
+  async function handleUploadFile(file) {
+    const buf = await file.arrayBuffer();
+    const bytes = new Uint8Array(buf);
+    let binary = "";
+    for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
+    const b64 = btoa(binary);
+    const res = await fetch("/api/upload", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ filename: file.name, content_b64: b64 }),
+    });
+    const data = await res.json();
+    if (!data.ok) {
+      alert("导入失败：" + data.error);
+      return;
+    }
+    applyLoadedDataset(data);
+  }
+
+  // ==========================================
+  // 核心：C 热编译 + 平行宇宙推演
+  // ==========================================
+  async function runSimulation() {
+    if (!state.sampleId) return;
+    const btn = $("btn-run-sim");
+    btn.disabled = true;
+    btn.textContent = "⏳ 正在热编译并推演平行宇宙...";
+    $("compile-error").classList.add("hidden");
+
+    try {
+      const code = $("code-editor").value;
+      const res = await fetch("/api/simulate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          sample_id: state.sampleId,
+          mode: state.simMode,
+          fork_index: state.forkIdx,
+          params: state.params,
+          code,
+        }),
+      });
+      const data = await res.json();
+      if (!data.ok) {
+        $("compile-status").textContent = "编译/执行出错";
+        const errBox = $("compile-error");
+        errBox.textContent = data.error || "未知错误";
+        errBox.classList.remove("hidden");
+        return;
+      }
+
+      state.simResult = data.result;
+      const tag = data.result.cache_hit ? "命中缓存" : `编译耗时 ${data.result.compile_ms}ms`;
+      $("compile-status").textContent = `✅ 热编译成功（${tag}）`;
+      renderMetrics(data.result);
+      // 自动跳到分叉点并播放一段对比，直观感受“时间倒流”
+      state.playIdx = state.forkIdx;
+      renderAll();
+    } catch (e) {
+      alert("推演请求失败：" + e.message);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "⏪ 开始时间倒流推演（Mandom）";
+    }
+  }
+
+  function renderMetrics(res) {
+    const m = res.metrics;
+    const p = res.plant;
+    const vc = $("verdict-card");
+    vc.className = "verdict-card " + (m.improved ? "good" : (m.sim_cutoffs > 0 ? "warn" : ""));
+    vc.innerHTML = `<div class="verdict-text"><strong>${m.improved ? "✅" : "ℹ️"} ${m.verdict}</strong><br /><span style="opacity:0.8">辨识: ${p.label} (R²=${p.r2}) · 惯量系数=${p.equiv_inertia}</span></div>`;
+
+    const rtype = state.header.robot_type;
+    const items = [];
+    if (rtype === 2) {
+      items.push(["最低缓冲(J)", `<span class="m-old">${m.min_real_buf_j}</span> → <span class="m-new">${m.min_sim_buf_j}</span>`]);
+      items.push(["断电帧数", `<span class="m-old">${m.real_cutoffs}</span> → <span class="m-new">${m.sim_cutoffs}</span>`]);
+      items.push(["速度 RMSE", `<span class="m-old">${m.real_rmse}</span> → <span class="m-new">${m.sim_rmse}</span>`]);
+    } else {
+      items.push(["超调量(%)", `<span class="m-old">${m.real_overshoot_pct}%</span> → <span class="m-new">${m.sim_overshoot_pct}%</span>`]);
+      items.push(["误差 RMSE", `<span class="m-old">${m.real_rmse}</span> → <span class="m-new">${m.sim_rmse}</span>`]);
+      items.push(["峰值输出", `<span class="m-old">${Math.round(m.peak_real_cmd)}</span> → <span class="m-new">${Math.round(m.peak_sim_cmd)}</span>`]);
+    }
+    items.push(["调节时间", `${m.real_settle_ms} → ${m.sim_settle_ms}ms`]);
+    items.push(["分叉起点", frameTimeStr(res.fork_index)]);
+    items.push(["热编译耗时", res.cache_hit ? "缓存秒开" : `${res.compile_ms} ms`]);
+
+    $("metrics-grid").innerHTML = items
+      .map(([k, v]) => `<div class="metric-box"><div class="metric-label">${k}</div><div class="metric-val">${v}</div></div>`)
+      .join("");
+  }
+
+  // ==========================================
+  // 批量自动调参
+  // ==========================================
+  async function runSweep() {
+    if (!state.sampleId) return;
+    $("sweep-status").textContent = "正在平行宇宙中批量评估多组参数...";
+    const res = await fetch("/api/sweep", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        sample_id: state.sampleId,
+        fork_index: state.forkIdx,
+        params: state.params,
+        code: $("code-editor").value,
+      }),
+    });
+    const data = await res.json();
+    if (!data.ok) {
+      $("sweep-status").textContent = "扫描失败：" + data.error;
+      return;
+    }
+    $("sweep-status").textContent = `已完成，按综合代价分从优到劣排列（共展示 Top ${data.ranking.length}）`;
+    const rtype = state.header.robot_type;
+    const rows = data.ranking
+      .map((r, i) => `
+        <tr>
+          <td>#${i + 1}</td>
+          <td>${r.kp}</td>
+          <td>${r.kd}</td>
+          <td>${rtype === 2 ? `${r.min_buf_j}J / 断电${r.cutoffs}` : `${r.overshoot_pct}%`}</td>
+          <td>${r.rmse}</td>
+          <td>${r.score}</td>
+          <td><button class="btn btn-xs btn-green-outline" data-kp="${r.kp}" data-kd="${r.kd}">应用并推演</button></td>
+        </tr>`)
+      .join("");
+    $("sweep-results").innerHTML = `
+      <table class="sweep-table">
+        <thead>
+          <tr><th>排名</th><th>Kp</th><th>Kd</th><th>${rtype === 2 ? "最低缓冲/断电" : "超调量"}</th><th>RMSE</th><th>综合分</th><th>操作</th></tr>
+        </thead>
+        <tbody>${rows}</tbody>
+      </table>`;
+    $("sweep-results").querySelectorAll("button").forEach((b) => {
+      b.addEventListener("click", () => {
+        state.params.kp = parseFloat(b.dataset.kp);
+        state.params.kd = parseFloat(b.dataset.kd);
+        syncSliders();
+        $("sweep-modal").classList.add("hidden");
+        runSimulation();
+      });
+    });
+  }
+
+  // ==========================================
+  // 异常事件标记条
+  // ==========================================
+  function renderEventChips() {
+    const box = $("event-chips");
+    if (!state.events.length) {
+      box.innerHTML = `<span class="muted-text">未检测到异常事件标记</span>`;
+      return;
+    }
+    box.innerHTML = "";
+    for (const ev of state.events.slice(0, 18)) {
+      const el = document.createElement("button");
+      el.className = "event-chip" + (ev.kind === "trigger" ? " trigger" : "");
+      el.textContent = `${(ev.t_ms / 1000).toFixed(2)}s ${ev.label}`;
+      el.addEventListener("click", () => {
+        state.playing = false;
+        updatePlayBtn();
+        state.playIdx = ev.index;
+        renderAll();
+      });
+      box.appendChild(el);
+    }
+  }
+
+  // ==========================================
+  // 动画主循环 & Canvas 尺寸工具
+  // ==========================================
+  function loop(ts) {
+    if (!state.lastRaf) state.lastRaf = ts;
+    const dtMs = ts - state.lastRaf;
+    state.lastRaf = ts;
+
+    if (state.playing && state.frames.length > 0) {
+      const sr = (state.header && state.header.sample_rate_hz) || 1000;
+      const step = (dtMs / 1000) * sr * state.speed;
+      state.playIdx += step;
+      if (state.playIdx >= state.frames.length - 1) {
+        state.playIdx = state.frames.length - 1;
+        state.playing = false;
+        updatePlayBtn();
+      }
+      renderAll();
+    }
+    requestAnimationFrame(loop);
+  }
+
+  function prepCanvas(canvas) {
+    const rect = canvas.parentElement.getBoundingClientRect();
+    const dpr = window.devicePixelRatio || 1;
+    const w = Math.max(10, Math.floor(rect.width));
+    const h = Math.max(10, Math.floor(rect.height));
+    if (canvas.width !== Math.floor(w * dpr) || canvas.height !== Math.floor(h * dpr)) {
+      canvas.width = Math.floor(w * dpr);
+      canvas.height = Math.floor(h * dpr);
+    }
+    const ctx = canvas.getContext("2d");
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    return { ctx, w, h };
+  }
+
+  function renderAll() {
+    if (!state.frames.length) return;
+    const idx = Math.max(0, Math.min(state.frames.length - 1, Math.round(state.playIdx)));
+    updateTelemetry(idx);
+    draw3D(idx);
+    drawScope();
+    drawTimeline(idx);
+  }
+
+  function updateTelemetry(idx) {
+    const f = state.frames[idx];
+    const s = state.simResult && state.simResult.series;
+    const simM = s ? s.measure[idx] : null;
+    const p24 = (f.p24v & 0x02) ? "正常" : "底盘断电!";
+    $("telemetry-bar").innerHTML = `
+      <span>t=<strong>${(f.t / 1000).toFixed(3)}s</strong></span>
+      <span>目标 <strong>${f.target.toFixed(2)}</strong></span>
+      <span class="t-red">真实 ${f.measure.toFixed(2)}</span>
+      ${simM !== null ? `<span class="t-green">推演 ${simM.toFixed(2)}</span>` : ""}
+      <span>输出 <strong>${Math.round(f.cmd_out)}</strong></span>
+      <span>缓冲 <strong>${f.buf_j.toFixed(1)}J</strong></span>
+      <span class="t-gold">分叉 ${frameTimeStr(state.forkIdx)}</span>
+      <span class="${(f.p24v & 0x02) ? "" : "t-red"}">24V:${p24}</span>
+    `;
+  }
+
+  // ==========================================
+  // 3D 简化车体全息渲染（纯 Canvas 3D 投影）
+  // ==========================================
+  function draw3D(idx) {
+    const { ctx, w, h } = prepCanvas($("canvas-3d"));
+    const f = state.frames[idx];
+    const rtype = state.header.robot_type;
+    const simM = state.simResult ? state.simResult.series.measure[idx] : null;
+    const simBuf = state.simResult ? state.simResult.series.buf_j[idx] : null;
+    const simP24 = state.simResult ? state.simResult.series.p24v[idx] : null;
+
+    ctx.clearRect(0, 0, w, h);
+    const bg = ctx.createRadialGradient(w / 2, h / 2, 10, w / 2, h / 2, Math.max(w, h) * 0.7);
+    bg.addColorStop(0, "#141d2b");
+    bg.addColorStop(1, "#090c12");
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, w, h);
+
+    const cx = w / 2;
+    const cy = h * 0.54;
+
+    // 绘制地面透视网格
+    ctx.strokeStyle = "rgba(56, 189, 248, 0.10)";
+    ctx.lineWidth = 1;
+    for (let i = -4; i <= 4; i++) {
+      ctx.beginPath();
+      ctx.moveTo(cx + i * 28, cy + 78);
+      ctx.lineTo(cx + i * 16, cy - 35);
+      ctx.stroke();
+    }
+    for (let j = -2; j <= 3; j++) {
+      const y = cy + j * 22;
+      ctx.beginPath();
+      ctx.moveTo(cx - 125, y);
+      ctx.lineTo(cx + 125, y);
+      ctx.stroke();
+    }
+
+    if (rtype === 1) {
+      // 云台俯仰透视：底盘 + 四麦轮 + 目标虚线 + 真实红炮塔 + 平行宇宙绿幻影炮塔
+      ctx.save();
+      ctx.translate(cx, cy - 6);
+
+      // 底盘框
+      ctx.fillStyle = "#1c2638";
+      ctx.strokeStyle = "#3a4d6e";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.roundRect(-52, -40, 104, 80, 10);
+      ctx.fill();
+      ctx.stroke();
+      // 4 个麦轮
+      ctx.fillStyle = "#2b3648";
+      [[-58, -32], [44, -32], [-58, 12], [44, 12]].forEach(([x, y]) => {
+        ctx.fillRect(x, y, 14, 22);
+      });
+
+      const drawTurret = (deg, color, dashed, label) => {
+        const rad = (-deg * Math.PI) / 180;
+        ctx.save();
+        ctx.rotate(rad);
+        ctx.strokeStyle = color;
+        ctx.fillStyle = color;
+        ctx.lineWidth = dashed ? 2 : 3;
+        if (dashed) ctx.setLineDash([6, 4]);
+        // 枪管
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.lineTo(0, -82);
+        ctx.stroke();
+        // 瞄准光束
+        ctx.globalAlpha = 0.25;
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(0, -82);
+        ctx.lineTo(0, -118);
+        ctx.stroke();
+        ctx.globalAlpha = 1;
+        // 装甲头
+        ctx.beginPath();
+        ctx.arc(0, 0, dashed ? 18 : 21, 0, Math.PI * 2);
+        ctx.fillStyle = dashed ? "rgba(34,211,166,0.18)" : "rgba(255,93,108,0.22)";
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+      };
+
+      // 目标射线（青色）
+      const tRad = (-f.target * Math.PI) / 180;
+      ctx.save();
+      ctx.rotate(tRad);
+      ctx.strokeStyle = "rgba(56, 189, 248, 0.7)";
+      ctx.setLineDash([4, 4]);
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.lineTo(0, -112);
+      ctx.stroke();
+      ctx.restore();
+
+      // 真实历史云台（红）
+      drawTurret(f.measure, "#ff5d6c", false, "真实");
+      // 平行宇宙幻影云台（绿）
+      if (simM !== null) drawTurret(simM, "#22d3a6", true, "平行宇宙");
+
+      ctx.restore();
+      $("hud-overlay").innerHTML = `<span>视觉:${f.v_ok ? `${f.v_age}ms` : "<b style='color:#ff5d6c'>丢帧!</b>"}</span><span>偏差:${(f.target - f.measure).toFixed(1)}°</span>`;
+    } else if (rtype === 2) {
+      // 全向底盘速度箭头 + 60J 缓冲能量双弧仪表
+      ctx.save();
+      ctx.translate(cx, cy - 6);
+      const cutReal = (f.p24v & 0x02) === 0;
+      const cutSim = simP24 !== null && (simP24 & 0x02) === 0;
+
+      // 60J 能量外环（左半真实红，右半平行宇宙绿）
+      const r = 74;
+      const drawArc = (bufJ, color, startA, spanA) => {
+        ctx.strokeStyle = "rgba(255,255,255,0.08)";
+        ctx.lineWidth = 8;
+        ctx.beginPath();
+        ctx.arc(0, 0, r, startA, startA + spanA);
+        ctx.stroke();
+        const frac = Math.max(0, Math.min(1, bufJ / 60));
+        ctx.strokeStyle = color;
+        ctx.beginPath();
+        ctx.arc(0, 0, r, startA, startA + spanA * frac);
+        ctx.stroke();
+      };
+      drawArc(f.buf_j, cutReal ? "#ff2233" : "#ff5d6c", Math.PI * 0.65, Math.PI * 0.8);
+      if (simBuf !== null) drawArc(simBuf, cutSim ? "#ffaa00" : "#22d3a6", -Math.PI * 0.45, Math.PI * 0.8);
+
+      // 车身
+      ctx.fillStyle = cutReal ? "rgba(255,40,60,0.28)" : "#1b2638";
+      ctx.strokeStyle = cutReal ? "#ff5d6c" : "#38bdf8";
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.roundRect(-36, -44, 72, 88, 9);
+      ctx.fill();
+      ctx.stroke();
+
+      // 速度矢量
+      const vLen = f.measure * 16;
+      ctx.strokeStyle = "#ff5d6c";
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.lineTo(0, -vLen);
+      ctx.stroke();
+
+      if (simM !== null) {
+        ctx.strokeStyle = "#22d3a6";
+        ctx.setLineDash([5, 3]);
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(10, 0);
+        ctx.lineTo(10, -simM * 16);
+        ctx.stroke();
+      }
+      ctx.restore();
+      $("hud-overlay").innerHTML = `<span>实时功率:${f.p_act.toFixed(1)}W / ${f.p_lim}W</span><span>缓冲:${f.buf_j.toFixed(1)}J</span>`;
+    } else {
+      // 达妙 DM4310 关节 MIT 连杆摆动可视化
+      ctx.save();
+      ctx.translate(cx, cy + 16);
+      // 固定基座
+      ctx.fillStyle = "#223045";
+      ctx.fillRect(-34, 0, 68, 16);
+
+      const drawArm = (rad, color, dashed) => {
+        ctx.save();
+        ctx.rotate(rad);
+        ctx.strokeStyle = color;
+        ctx.lineWidth = dashed ? 4 : 8;
+        ctx.lineCap = "round";
+        if (dashed) ctx.setLineDash([7, 5]);
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.lineTo(0, -90);
+        ctx.stroke();
+        ctx.fillStyle = color;
+        ctx.beginPath();
+        ctx.arc(0, -90, dashed ? 7 : 9, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      };
+
+      drawArm(f.target, "rgba(56,189,248,0.65)", true);
+      drawArm(f.measure, "#ff5d6c", false);
+      if (simM !== null) drawArm(simM, "#22d3a6", true);
+
+      ctx.fillStyle = "#f5c451";
+      ctx.beginPath();
+      ctx.arc(0, 0, 10, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+      $("hud-overlay").innerHTML = `<span>关节角:${f.measure.toFixed(2)} rad</span><span>角速度:${f.rate.toFixed(1)} rad/s</span>`;
+    }
+  }
+
+  // ==========================================
+  // 高帧率双线对比示波器
+  // ==========================================
+  function getScopeSeries() {
+    const f = state.frames;
+    const s = state.simResult && state.simResult.series;
+    if (state.scopeView === "tracking") {
+      const list = [
+        { name: "目标", color: "#38bdf8", data: f.map((x) => x.target), dash: [4, 3] },
+        { name: "真实历史", color: "#ff5d6c", data: f.map((x) => x.measure) },
+      ];
+      if (s) list.push({ name: "平行宇宙", color: "#22d3a6", data: s.measure, lw: 2.2 });
+      return list;
+    }
+    if (state.scopeView === "output") {
+      const list = [
+        { name: "真实输出", color: "#ff5d6c", data: f.map((x) => x.cmd_out) },
+        { name: "I 项", color: "#a78bfa", data: f.map((x) => x.i), dash: [3, 3] },
+        { name: "D 项", color: "#fb923c", data: f.map((x) => x.d), dash: [2, 2] },
+      ];
+      if (s) list.push({ name: "新代码输出", color: "#22d3a6", data: s.cmd_out, lw: 2.2 });
+      return list;
+    }
+    if (state.scopeView === "power") {
+      const list = [
+        { name: "功率上限(W)", color: "#38bdf8", data: f.map((x) => x.p_lim), dash: [5, 3] },
+        { name: "真实功率(W)", color: "#ff5d6c", data: f.map((x) => x.p_act) },
+        { name: "真实缓冲(J)", color: "#f5c451", data: f.map((x) => x.buf_j) },
+      ];
+      if (s) list.push({ name: "推演缓冲(J)", color: "#22d3a6", data: s.buf_j, lw: 2.2 });
+      return list;
+    }
+    return [
+      { name: "真实速率", color: "#ff5d6c", data: f.map((x) => x.rate) },
+      { name: "视觉延迟(ms)", color: "#f5c451", data: f.map((x) => x.v_age) },
+    ];
+  }
+
+  function drawScope() {
+    const { ctx, w, h } = prepCanvas($("canvas-scope"));
+    ctx.clearRect(0, 0, w, h);
+    ctx.fillStyle = "#0b1017";
+    ctx.fillRect(0, 0, w, h);
+
+    if (!state.frames.length) return;
+    const padL = 52, padR = 16, padT = 14, padB = 24;
+    const pw = w - padL - padR;
+    const ph = h - padT - padB;
+    const series = getScopeSeries();
+
+    let minV = Infinity, maxV = -Infinity;
+    for (const sr of series) {
+      for (let i = 0; i < sr.data.length; i += 2) {
+        const v = sr.data[i];
+        if (v < minV) minV = v;
+        if (v > maxV) maxV = v;
+      }
+    }
+    if (!Number.isFinite(minV) || Math.abs(maxV - minV) < 1e-4) {
+      minV = -1; maxV = 1;
+    } else {
+      const margin = (maxV - minV) * 0.1;
+      minV -= margin; maxV += margin;
+    }
+
+    const toX = (i) => padL + (i / Math.max(1, state.frames.length - 1)) * pw;
+    const toY = (v) => padT + (1 - (v - minV) / (maxV - minV)) * ph;
+
+    // 网格与 Y 轴刻度
+    ctx.strokeStyle = "#1a2433";
+    ctx.lineWidth = 1;
+    ctx.font = "10px " + getComputedStyle(document.body).getPropertyValue("--font-mono");
+    ctx.fillStyle = "#708198";
+    ctx.textAlign = "right";
+    for (let g = 0; g <= 4; g++) {
+      const val = maxV - (g / 4) * (maxV - minV);
+      const y = padT + (g / 4) * ph;
+      ctx.beginPath();
+      ctx.moveTo(padL, y);
+      ctx.lineTo(w - padR, y);
+      ctx.stroke();
+      ctx.fillText(Math.abs(val) >= 100 ? val.toFixed(0) : val.toFixed(2), padL - 6, y + 3);
+    }
+
+    // X 轴时间刻度
+    ctx.textAlign = "center";
+    const totalS = state.frames[state.frames.length - 1].t / 1000;
+    for (let g = 0; g <= 5; g++) {
+      const x = padL + (g / 5) * pw;
+      ctx.fillText(`${((g / 5) * totalS).toFixed(1)}s`, x, h - 7);
+    }
+
+    // 平行宇宙生效区域背景高亮
+    const fx = toX(state.forkIdx);
+    ctx.fillStyle = "rgba(34, 211, 166, 0.04)";
+    ctx.fillRect(fx, padT, w - padR - fx, ph);
+
+    // 绘制折线
+    const stride = Math.max(1, Math.floor(state.frames.length / Math.max(300, pw * 1.5)));
+    for (const sr of series) {
+      ctx.save();
+      ctx.strokeStyle = sr.color;
+      ctx.lineWidth = sr.lw || 1.6;
+      if (sr.dash) ctx.setLineDash(sr.dash);
+      ctx.beginPath();
+      for (let i = 0; i < sr.data.length; i += stride) {
+        const x = toX(i), y = toY(sr.data[i]);
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      const last = sr.data.length - 1;
+      ctx.lineTo(toX(last), toY(sr.data[last]));
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // 分叉点金色虚线
+    ctx.save();
+    ctx.strokeStyle = "#f5c451";
+    ctx.setLineDash([4, 4]);
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(fx, padT);
+    ctx.lineTo(fx, padT + ph);
+    ctx.stroke();
+    ctx.restore();
+
+    // 当前播放头
+    const px = toX(Math.round(state.playIdx));
+    ctx.strokeStyle = "rgba(255,255,255,0.75)";
+    ctx.lineWidth = 1.3;
+    ctx.beginPath();
+    ctx.moveTo(px, padT);
+    ctx.lineTo(px, padT + ph);
+    ctx.stroke();
+
+    // 悬停十字准星
+    if (state.hoverIdx >= 0 && state.hoverIdx < state.frames.length) {
+      const hx = toX(state.hoverIdx);
+      ctx.strokeStyle = "rgba(138, 151, 171, 0.4)";
+      ctx.beginPath();
+      ctx.moveTo(hx, padT);
+      ctx.lineTo(hx, padT + ph);
+      ctx.stroke();
+    }
+  }
+
+  function updateTooltip(mx, my) {
+    const idx = state.hoverIdx;
+    const tip = $("scope-tooltip");
+    if (idx < 0 || !state.frames[idx]) {
+      tip.classList.add("hidden");
+      return;
+    }
+    const series = getScopeSeries();
+    const lines = [`<strong>t = ${(state.frames[idx].t / 1000).toFixed(3)}s</strong>`];
+    for (const s of series) {
+      lines.push(`<span style="color:${s.color}">■</span> ${s.name}: ${s.data[idx].toFixed(2)}`);
+    }
+    tip.innerHTML = lines.join("<br />");
+    tip.classList.remove("hidden");
+    const scRect = $("canvas-scope").getBoundingClientRect();
+    tip.style.left = `${Math.min(scRect.width - 170, mx + 12)}px`;
+    tip.style.top = `${Math.max(8, my - 10)}px`;
+  }
+
+  // ==========================================
+  // 剪辑软件式多轨事件时间轴
+  // ==========================================
+  function drawTimeline(playIdx) {
+    const { ctx, w, h } = prepCanvas($("canvas-timeline"));
+    ctx.clearRect(0, 0, w, h);
+    ctx.fillStyle = "#0b1017";
+    ctx.fillRect(0, 0, w, h);
+
+    const padL = 68, padR = 14;
+    const pw = w - padL - padR;
+    const n = state.frames.length;
+    const toX = (i) => padL + (i / Math.max(1, n - 1)) * pw;
+
+    const tracks = [
+      { label: "跟踪响应", y: 8, h: 24, color: "rgba(56,189,248,0.12)" },
+      { label: "控制输出", y: 36, h: 24, color: "rgba(245,196,81,0.08)" },
+      { label: "功率/视觉", y: 64, h: 24, color: "rgba(34,211,166,0.08)" },
+      { label: "故障红点", y: 92, h: 22, color: "rgba(255,93,108,0.09)" },
+    ];
+
+    ctx.font = "10.5px " + getComputedStyle(document.body).getPropertyValue("--font-ui");
+    for (const tr of tracks) {
+      ctx.fillStyle = "#111824";
+      ctx.fillRect(0, tr.y, padL - 4, tr.h);
+      ctx.fillStyle = "#8a97ab";
+      ctx.textAlign = "right";
+      ctx.fillText(tr.label, padL - 10, tr.y + tr.h / 2 + 4);
+
+      ctx.fillStyle = tr.color;
+      ctx.fillRect(padL, tr.y, pw, tr.h);
+      ctx.strokeStyle = "#1e293b";
+      ctx.strokeRect(padL, tr.y, pw, tr.h);
+    }
+
+    // 缩略曲线绘制
+    const stride = Math.max(1, Math.floor(n / pw));
+    const drawMiniLine = (y, th, getter, color) => {
+      let mn = Infinity, mx = -Infinity;
+      for (let i = 0; i < n; i += stride) {
+        const v = getter(state.frames[i]);
+        if (v < mn) mn = v;
+        if (v > mx) mx = v;
+      }
+      if (Math.abs(mx - mn) < 1e-4) { mn -= 1; mx += 1; }
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      for (let i = 0; i < n; i += stride) {
+        const x = toX(i);
+        const yy = y + th - 2 - ((getter(state.frames[i]) - mn) / (mx - mn)) * (th - 4);
+        if (i === 0) ctx.moveTo(x, yy);
+        else ctx.lineTo(x, yy);
+      }
+      ctx.stroke();
+    };
+
+    drawMiniLine(tracks[0].y, tracks[0].h, (f) => f.measure, "#ff5d6c");
+    drawMiniLine(tracks[1].y, tracks[1].h, (f) => f.cmd_out, "#f5c451");
+    drawMiniLine(tracks[2].y, tracks[2].h, (f) => f.buf_j, "#22d3a6");
+
+    // 故障色块条
+    for (let i = 0; i < n; i += stride) {
+      if (state.frames[i].fault !== 0) {
+        ctx.fillStyle = "rgba(255, 93, 108, 0.78)";
+        ctx.fillRect(toX(i), tracks[3].y + 3, Math.max(2, (stride / n) * pw + 1), tracks[3].h - 6);
+      }
+    }
+
+    // 事件标记红点 & 触发菱形
+    for (const ev of state.events) {
+      const x = toX(ev.index);
+      ctx.fillStyle = ev.kind === "trigger" ? "#f5c451" : "#ff5d6c";
+      ctx.beginPath();
+      ctx.arc(x, tracks[3].y + tracks[3].h / 2, ev.kind === "trigger" ? 4.5 : 3.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // 分叉点金色菱形竖线
+    const fx = toX(state.forkIdx);
+    ctx.strokeStyle = "#f5c451";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(fx, 4);
+    ctx.lineTo(fx, h - 4);
+    ctx.stroke();
+    ctx.fillStyle = "#f5c451";
+    ctx.beginPath();
+    ctx.moveTo(fx, 0);
+    ctx.lineTo(fx + 6, 7);
+    ctx.lineTo(fx, 14);
+    ctx.lineTo(fx - 6, 7);
+    ctx.closePath();
+    ctx.fill();
+
+    // 当前播放头
+    const px = toX(playIdx);
+    ctx.strokeStyle = "#ffffff";
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(px, 2);
+    ctx.lineTo(px, h - 2);
+    ctx.stroke();
+  }
+
+  init();
+})();
