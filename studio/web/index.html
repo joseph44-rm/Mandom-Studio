@@ -176,9 +176,14 @@
               <div class="panel panel-3d">
                 <div class="panel-header">
                   <div class="panel-title">全息 3D 现场还原</div>
-                  <div class="legend-inline">
-                    <span class="lg red">真实历史</span>
-                    <span class="lg green">平行宇宙</span>
+                  <div class="panel-3d-tools">
+                    <div class="legend-inline">
+                      <span class="lg red">真实历史</span>
+                      <span class="lg green">平行宇宙</span>
+                    </div>
+                    <button type="button" id="btn-open-model" class="btn btn-xs btn-secondary" title="导入简化 .stl / .obj 机械模型做叠影对比">
+                      导入模型
+                    </button>
                   </div>
                 </div>
                 <div class="canvas-wrap">
@@ -576,6 +581,97 @@
     </div>
   </div>
 
+  <!-- 轻量化 3D 模型导入弹窗（纯 JS 零依赖 STL / OBJ） -->
+  <div id="model-modal" class="modal-backdrop hidden">
+    <div class="modal-box">
+      <div class="modal-header">
+        <div>
+          <h3>导入简化 3D 机械模型（零依赖 <code>.stl</code> / <code>.obj</code>）</h3>
+          <p class="modal-sub">仅做“真实历史红车 vs 平行宇宙绿幽灵车”外观叠影回放，不参与物理仿真；本地保存在浏览器中</p>
+        </div>
+        <button id="btn-close-model" class="icon-btn">✕</button>
+      </div>
+      <div class="modal-body model-modal-body">
+        <div class="fix-hint" style="margin-top:0;">
+          💡 SolidWorks 导出建议：隐藏螺丝、走线和内部齿轮，仅保留底盘或云台/连杆外壳，另存为 <strong>二进制 STL（粗略质量）</strong> 或 <strong>OBJ</strong>（建议 <code>&lt; 5 MB</code> / <code>20,000 面</code> 以内；超出自动抽样保流畅）。
+        </div>
+
+        <div class="model-slots">
+          <div class="model-slot-card">
+            <div class="model-slot-head">
+              <strong>1. 底座 / 固定件（可选 Base）</strong>
+              <span id="model-base-info" class="muted-text">未加载</span>
+            </div>
+            <div class="model-slot-actions">
+              <label class="btn btn-xs btn-secondary file-btn">
+                选择 .stl / .obj
+                <input id="input-model-base" type="file" accept=".stl,.obj" hidden />
+              </label>
+              <button type="button" id="btn-clear-base" class="btn btn-xs btn-danger-outline">清除</button>
+            </div>
+          </div>
+
+          <div class="model-slot-card">
+            <div class="model-slot-head">
+              <strong>2. 运动件（Moving Part，如云台 / 抛射臂）</strong>
+              <span id="model-moving-info" class="muted-text">未加载</span>
+            </div>
+            <div class="model-slot-actions">
+              <label class="btn btn-xs btn-green-outline file-btn">
+                选择 .stl / .obj
+                <input id="input-model-moving" type="file" accept=".stl,.obj" hidden />
+              </label>
+              <button type="button" id="btn-clear-moving" class="btn btn-xs btn-danger-outline">清除</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="model-bind-grid">
+          <label class="form-field">
+            <span>驱动通道（绑定运动件）</span>
+            <select id="model-channel" class="ctrl-input"></select>
+          </label>
+          <label class="form-field">
+            <span>旋转轴</span>
+            <select id="model-axis" class="ctrl-input">
+              <option value="y" selected>Y 轴（竖轴 / 云台 Yaw）</option>
+              <option value="x">X 轴（横轴 / 云台 Pitch）</option>
+              <option value="z">Z 轴（前后轴 / Roll / 连杆）</option>
+            </select>
+          </label>
+          <label class="form-field">
+            <span>通道单位</span>
+            <select id="model-unit" class="ctrl-input">
+              <option value="deg" selected>度（deg）</option>
+              <option value="rad">弧度（rad）</option>
+              <option value="ecd">编码器（0~8191）</option>
+            </select>
+          </label>
+          <label class="form-field">
+            <span>渲染样式</span>
+            <select id="model-style" class="ctrl-input">
+              <option value="shaded" selected>全息半透明面 + 线框</option>
+              <option value="wireframe">纯全息线框（最流畅）</option>
+            </select>
+          </label>
+        </div>
+
+        <label class="cap-check">
+          <input type="checkbox" id="model-invert" />
+          <span>反转旋转方向（当模型转动方向与黑匣子相反时勾选）</span>
+        </label>
+
+        <div id="model-error" class="compile-error hidden"></div>
+
+        <div class="model-footer">
+          <button type="button" id="btn-reset-model" class="btn btn-danger-outline">恢复默认简模</button>
+          <button type="button" id="btn-apply-model" class="btn btn-run-gold" style="width:auto;">应用并关闭</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/model3d.js"></script>
   <script src="/static/app.js"></script>
 </body>
 </html>

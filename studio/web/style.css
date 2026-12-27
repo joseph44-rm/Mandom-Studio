@@ -1361,3 +1361,59 @@ html, body {
     grid-template-columns: repeat(2, 1fr);
   }
 }
+
+/* 3D 模型导入弹窗 */
+.panel-3d-tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.model-modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.model-slots {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 10px;
+}
+
+.model-slot-card {
+  background: #0b1017;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.model-slot-head {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 12px;
+}
+
+.model-slot-actions {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.model-bind-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 10px;
+}
+
+.model-footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding-top: 6px;
+  border-top: 1px solid var(--border-soft);
+}

@@ -26,6 +26,12 @@
     captureRunning: false,
     captureTimer: null,
     captureLastSeqId: null,
+    customModel: {
+      baseMesh: null,
+      movingMesh: null,
+      config: { channel: "measure", axis: "y", unit: "deg", style: "shaded", invert: false },
+      cam: { yaw: 0.55, pitch: 0.42, zoom: 1.0, dragging: false, lastX: 0, lastY: 0 },
+    },
     genMode: "v1",
     v2Channels: [
       { name: "throw_tgt", unit: "deg", role: 1 },
@@ -80,6 +86,7 @@
       await loadSample(state.samples[0].id);
     }
     refreshSnippet();
+    restoreSavedModels();
     requestAnimationFrame(loop);
   }
 
@@ -581,6 +588,82 @@
     $("btn-cap-start").addEventListener("click", startCapture);
     $("btn-cap-stop").addEventListener("click", stopCapture);
 
+    // 轻量化 3D 模型导入与视角交互
+    $("btn-open-model").addEventListener("click", () => {
+      refreshModelChannelOptions();
+      syncModelModalUI();
+      $("model-modal").classList.remove("hidden");
+    });
+    $("btn-close-model").addEventListener("click", () => $("model-modal").classList.add("hidden"));
+    $("btn-apply-model").addEventListener("click", () => {
+      saveModelConfig();
+      $("model-modal").classList.add("hidden");
+      draw3D(Math.round(state.playIdx));
+    });
+    $("input-model-base").addEventListener("change", (e) => {
+      const f = e.target.files && e.target.files[0];
+      if (f) handleLoadModelFile("base", f);
+      e.target.value = "";
+    });
+    $("input-model-moving").addEventListener("change", (e) => {
+      const f = e.target.files && e.target.files[0];
+      if (f) handleLoadModelFile("moving", f);
+      e.target.value = "";
+    });
+    $("btn-clear-base").addEventListener("click", () => clearModelSlot("base"));
+    $("btn-clear-moving").addEventListener("click", () => clearModelSlot("moving"));
+    $("btn-reset-model").addEventListener("click", resetAllCustomModels);
+
+    ["model-channel", "model-axis", "model-unit", "model-style", "model-invert"].forEach((id) => {
+      $(id).addEventListener("change", () => {
+        const cfg = state.customModel.config;
+        cfg.channel = $("model-channel").value || "measure";
+        cfg.axis = $("model-axis").value || "y";
+        cfg.unit = $("model-unit").value || "deg";
+        cfg.style = $("model-style").value || "shaded";
+        cfg.invert = $("model-invert").checked;
+        saveModelConfig();
+        draw3D(Math.round(state.playIdx));
+      });
+    });
+
+    const c3d = $("canvas-3d");
+    c3d.addEventListener("mousedown", (e) => {
+      if (!hasCustomModel()) return;
+      state.customModel.cam.dragging = true;
+      state.customModel.cam.lastX = e.clientX;
+      state.customModel.cam.lastY = e.clientY;
+    });
+    window.addEventListener("mousemove", (e) => {
+      const cam = state.customModel.cam;
+      if (!cam.dragging) return;
+      const dx = e.clientX - cam.lastX;
+      const dy = e.clientY - cam.lastY;
+      cam.lastX = e.clientX;
+      cam.lastY = e.clientY;
+      cam.yaw += dx * 0.01;
+      cam.pitch = Math.max(-1.35, Math.min(1.35, cam.pitch + dy * 0.01));
+      draw3D(Math.round(state.playIdx));
+    });
+    window.addEventListener("mouseup", () => {
+      state.customModel.cam.dragging = false;
+    });
+    c3d.addEventListener("wheel", (e) => {
+      if (!hasCustomModel()) return;
+      e.preventDefault();
+      const cam = state.customModel.cam;
+      const factor = e.deltaY > 0 ? 0.92 : 1.09;
+      cam.zoom = Math.max(0.45, Math.min(3.2, cam.zoom * factor));
+      draw3D(Math.round(state.playIdx));
+    }, { passive: false });
+    c3d.addEventListener("dblclick", () => {
+      if (!hasCustomModel()) return;
+      state.customModel.cam.yaw = 0.55;
+      state.customModel.cam.pitch = 0.42;
+      state.customModel.cam.zoom = 1.0;
+      draw3D(Math.round(state.playIdx));
+    });
+
     window.addEventListener("resize", () => renderAll());
   }
 
@@ -921,6 +1004,31 @@
 
     const cx = w / 2;
     const cy = h * 0.54;
+
+    // 若已导入自定义简化 3D 模型（.stl / .obj），使用零依赖全息叠影渲染
+    if (hasCustomModel() && window.MandomModel3D) {
+      const { realVal, simVal, targetVal, hasTarget, label } = readModelChannelValues(f, idx);
+      window.MandomModel3D.renderCustomScene(ctx, w, h, {
+        baseMesh: state.customModel.baseMesh,
+        movingMesh: state.customModel.movingMesh,
+        config: state.customModel.config,
+        cam: state.customModel.cam,
+        realVal,
+        simVal,
+        targetVal,
+        hasTarget,
+      });
+      const mInfo = state.customModel.movingMesh;
+      const bInfo = state.customModel.baseMesh;
+      const unitStr = state.customModel.config.unit;
+      const hud = [];
+      if (mInfo) hud.push(`<span>${label}: ${Number(realVal).toFixed(2)} ${unitStr}</span>`);
+      if (simVal !== null && mInfo) hud.push(`<span class="t-green">预测: ${Number(simVal).toFixed(2)} ${unitStr}</span>`);
+      const totalTris = (mInfo ? mInfo.triCount : 0) + (bInfo ? bInfo.triCount : 0);
+      hud.push(`<span>自定义模型 · ${totalTris} 面</span>`);
+      $("hud-overlay").innerHTML = hud.join("");
+      return;
+    }
 
     // 绘制地面透视网格
     ctx.strokeStyle = "rgba(56, 189, 248, 0.10)";
@@ -1613,6 +1721,158 @@
         openCapturedFile(data.latest_file);
       }
     }
+  }
+
+  // ==========================================
+  // 轻量化自定义 3D 模型管理（零依赖 STL / OBJ + IndexedDB 持久化）
+  // ==========================================
+  function hasCustomModel() {
+    return Boolean(state.customModel.baseMesh || state.customModel.movingMesh);
+  }
+
+  function refreshModelChannelOptions() {
+    const sel = $("model-channel");
+    const prev = state.customModel.config.channel || "measure";
+    sel.innerHTML = "";
+    const opts = [
+      { value: "measure", label: "主反馈 measure" },
+      { value: "target", label: "目标值 target" },
+      { value: "cmd_out", label: "控制输出 cmd_out" },
+      { value: "rate", label: "速率 rate" },
+    ];
+    if (state.header && state.header.is_v2 && Array.isArray(state.header.channels)) {
+      state.header.channels.forEach((ch, idx) => {
+        opts.push({
+          value: `ch:${idx}`,
+          label: `自定义: ${ch.name}${ch.unit ? ` (${ch.unit})` : ""}`,
+        });
+      });
+    }
+    for (const o of opts) {
+      const el = document.createElement("option");
+      el.value = o.value;
+      el.textContent = o.label;
+      sel.appendChild(el);
+    }
+    sel.value = opts.some((o) => o.value === prev) ? prev : "measure";
+    state.customModel.config.channel = sel.value;
+  }
+
+  function syncModelModalUI() {
+    const fmt = (m) => {
+      if (!m) return "未加载";
+      return m.decimated
+        ? `${m.filename}（原 ${m.rawCount} 面，已抽样为 ${m.triCount} 面）`
+        : `${m.filename}（${m.triCount} 面）`;
+    };
+    $("model-base-info").textContent = fmt(state.customModel.baseMesh);
+    $("model-moving-info").textContent = fmt(state.customModel.movingMesh);
+    const cfg = state.customModel.config;
+    if ($("model-channel").options.length) $("model-channel").value = cfg.channel || "measure";
+    $("model-axis").value = cfg.axis || "y";
+    $("model-unit").value = cfg.unit || "deg";
+    $("model-style").value = cfg.style || "shaded";
+    $("model-invert").checked = Boolean(cfg.invert);
+    $("btn-open-model").textContent = hasCustomModel() ? "3D 模型 ✓" : "导入模型";
+  }
+
+  async function handleLoadModelFile(slot, file) {
+    const errBox = $("model-error");
+    errBox.classList.add("hidden");
+    try {
+      const buf = await file.arrayBuffer();
+      const mesh = window.MandomModel3D.parseModelFile(file.name, buf);
+      if (slot === "base") state.customModel.baseMesh = mesh;
+      else state.customModel.movingMesh = mesh;
+      await window.MandomModel3D.dbPut(slot, { filename: file.name, buffer: buf });
+      syncModelModalUI();
+      if (state.page === "studio") draw3D(Math.round(state.playIdx));
+    } catch (e) {
+      errBox.textContent = `导入失败：${e.message}`;
+      errBox.classList.remove("hidden");
+    }
+  }
+
+  async function clearModelSlot(slot) {
+    if (slot === "base") state.customModel.baseMesh = null;
+    else state.customModel.movingMesh = null;
+    if (window.MandomModel3D) await window.MandomModel3D.dbDelete(slot);
+    syncModelModalUI();
+    if (state.page === "studio") draw3D(Math.round(state.playIdx));
+  }
+
+  async function resetAllCustomModels() {
+    state.customModel.baseMesh = null;
+    state.customModel.movingMesh = null;
+    state.customModel.cam.yaw = 0.55;
+    state.customModel.cam.pitch = 0.42;
+    state.customModel.cam.zoom = 1.0;
+    if (window.MandomModel3D) {
+      await window.MandomModel3D.dbDelete("base");
+      await window.MandomModel3D.dbDelete("moving");
+    }
+    syncModelModalUI();
+    $("model-modal").classList.add("hidden");
+    if (state.page === "studio") draw3D(Math.round(state.playIdx));
+  }
+
+  function saveModelConfig() {
+    if (window.MandomModel3D) {
+      window.MandomModel3D.dbPut("config", state.customModel.config);
+    }
+  }
+
+  async function restoreSavedModels() {
+    if (!window.MandomModel3D) return;
+    const savedCfg = await window.MandomModel3D.dbGet("config");
+    if (savedCfg && typeof savedCfg === "object") {
+      Object.assign(state.customModel.config, savedCfg);
+    }
+    const base = await window.MandomModel3D.dbGet("base");
+    if (base && base.buffer && base.filename) {
+      try { state.customModel.baseMesh = window.MandomModel3D.parseModelFile(base.filename, base.buffer); } catch (_) {}
+    }
+    const moving = await window.MandomModel3D.dbGet("moving");
+    if (moving && moving.buffer && moving.filename) {
+      try { state.customModel.movingMesh = window.MandomModel3D.parseModelFile(moving.filename, moving.buffer); } catch (_) {}
+    }
+    syncModelModalUI();
+    if (state.page === "studio" && state.frames.length) draw3D(Math.round(state.playIdx));
+  }
+
+  function readModelChannelValues(f, idx) {
+    const chKey = state.customModel.config.channel || "measure";
+    const sim = state.simResult && state.simResult.series;
+    if (chKey.startsWith("ch:")) {
+      const ci = parseInt(chKey.slice(3), 10);
+      const val = f.ch && f.ch[ci] !== undefined ? f.ch[ci] : 0;
+      const meta = state.header && state.header.channels && state.header.channels[ci];
+      let simVal = null;
+      if (sim && meta && meta.role === 2) simVal = sim.measure[idx];
+      return { realVal: val, simVal, targetVal: f.target || 0, hasTarget: true, label: meta ? meta.name : chKey };
+    }
+    if (chKey === "target") {
+      return { realVal: f.target || 0, simVal: null, targetVal: f.target || 0, hasTarget: false, label: "target" };
+    }
+    if (chKey === "cmd_out") {
+      return {
+        realVal: f.cmd_out || 0,
+        simVal: sim && sim.cmd_out ? sim.cmd_out[idx] : null,
+        targetVal: 0,
+        hasTarget: false,
+        label: "cmd_out",
+      };
+    }
+    if (chKey === "rate") {
+      return { realVal: f.rate || 0, simVal: null, targetVal: 0, hasTarget: false, label: "rate" };
+    }
+    return {
+      realVal: f.measure || 0,
+      simVal: sim && sim.measure ? sim.measure[idx] : null,
+      targetVal: f.target || 0,
+      hasTarget: true,
+      label: "measure",
+    };
   }
 
   init();
