@@ -2,6 +2,7 @@
   "use strict";
 
   const state = {
+    page: "home",
     samples: [],
     sampleId: null,
     header: null,
@@ -20,9 +21,33 @@
     lastRaf: 0,
     hoverIdx: -1,
     draggingTimeline: false,
+    appInfo: null,
   };
 
   const $ = (id) => document.getElementById(id);
+
+  function switchPage(pageName) {
+    state.page = pageName;
+    document.querySelectorAll(".rail-btn").forEach((b) => {
+      b.classList.toggle("active", b.dataset.page === pageName);
+    });
+    document.querySelectorAll(".app-page").forEach((p) => {
+      p.classList.toggle("active", p.id === `page-${pageName}`);
+    });
+    const titles = {
+      home: "物理世界的 6 秒“Ctrl+Z”与平行宇宙调试应用",
+      studio: "全息 3D 还原 · 双线示波器 · C 代码平行宇宙推演",
+      connect: "STM32F4 / H7 极简 C99 黑匣子一键接入代码生成器",
+      protocol: "RoboMaster 常见总线、裁判系统与 .mandom 二进制协议速查",
+      settings: "独立应用运行状态与桌面打包路线",
+    };
+    $("topbar-sub").textContent = titles[pageName] || "";
+    if (pageName === "studio") {
+      requestAnimationFrame(() => renderAll());
+    } else if (pageName === "connect") {
+      refreshSnippet();
+    }
+  }
 
   // ==========================================
   // 初始化与数据加载
@@ -34,6 +59,7 @@
     if (state.samples.length > 0) {
       await loadSample(state.samples[0].id);
     }
+    refreshSnippet();
     requestAnimationFrame(loop);
   }
 
@@ -41,6 +67,7 @@
     try {
       const res = await fetch("/api/info");
       const data = await res.json();
+      state.appInfo = data;
       const pill = $("cc-badge");
       if (data.ok && data.compiler && data.compiler.available) {
         pill.textContent = `热编译就绪 · ${data.compiler.version}`;
@@ -49,6 +76,16 @@
         pill.textContent = "未检测到 GCC/Clang 编译器";
         pill.classList.add("warn");
       }
+      if (data.port) {
+        $("port-badge").textContent = `独立端口 :${data.port}`;
+      }
+      $("settings-info").innerHTML = `
+        <div>应用名称：<strong>${data.app} V${data.version}</strong></div>
+        <div>独立监听端口：<strong>http://127.0.0.1:${data.port}/</strong>（已避开 8765 等仿真端口）</div>
+        <div>C 热编译器：<strong>${data.compiler ? data.compiler.version : "未知"}</strong></div>
+        <div>编译器路径：<code>${(data.compiler && data.compiler.path) || "未找到"}</code></div>
+        <div>开源仓库：<a style="color:#38bdf8" href="${data.repo}" target="_blank">${data.repo}</a></div>
+      `;
     } catch (e) {
       $("cc-badge").textContent = "后端未连接";
       $("cc-badge").classList.add("warn");
@@ -61,12 +98,42 @@
     state.samples = data.samples || [];
     const sel = $("sample-select");
     sel.innerHTML = "";
+    const homeGrid = $("home-sample-cards");
+    homeGrid.innerHTML = "";
+
     for (const s of state.samples) {
       const opt = document.createElement("option");
       opt.value = s.id;
       opt.textContent = s.title;
       sel.appendChild(opt);
+
+      const card = document.createElement("div");
+      card.className = "sample-card";
+      card.innerHTML = `
+        <div class="sc-sub">${s.subtitle}</div>
+        <h3>${s.title}</h3>
+        <p>${s.bug_summary || ""}</p>
+        <div class="sc-cta">打开并倒流诊断 →</div>
+      `;
+      card.addEventListener("click", async () => {
+        await loadSample(s.id);
+        switchPage("studio");
+      });
+      homeGrid.appendChild(card);
     }
+  }
+
+  async function refreshSnippet() {
+    const t = $("gen-type").value;
+    const hz = parseInt($("gen-hz").value, 10);
+    const sec = parseInt($("gen-sec").value, 10);
+    const name = $("gen-name").value || "Mandom-Robot";
+    const frames = hz * sec;
+    const ramKb = ((frames * 96) / 1024).toFixed(1);
+    $("gen-ram-hint").textContent = `静态缓冲区估算：${frames} 帧 × 96B ≈ ${ramKb} KB RAM（无 malloc，中断安全）`;
+    const res = await fetch(`/api/snippet?type=${encodeURIComponent(t)}&hz=${hz}&sec=${sec}&name=${encodeURIComponent(name)}`);
+    const data = await res.json();
+    if (data.ok) $("gen-code-out").textContent = data.code;
   }
 
   async function loadSample(id) {
@@ -182,8 +249,37 @@
   // 事件绑定
   // ==========================================
   function bindEvents() {
-    $("sample-select").addEventListener("change", (e) => {
-      if (e.target.value) loadSample(e.target.value);
+    // 左侧应用导航切换
+    document.querySelectorAll(".rail-btn").forEach((btn) => {
+      btn.addEventListener("click", () => switchPage(btn.dataset.page));
+    });
+    $("rail-home-logo").addEventListener("click", () => switchPage("home"));
+    $("btn-enter-studio").addEventListener("click", () => switchPage("studio"));
+    $("btn-go-connect").addEventListener("click", () => switchPage("connect"));
+    $("home-file-input").addEventListener("change", (e) => {
+      const f = e.target.files[0];
+      if (f) handleUploadFile(f);
+      e.target.value = "";
+    });
+    ["gen-type", "gen-hz", "gen-sec", "gen-name"].forEach((id) => {
+      $(id).addEventListener("input", refreshSnippet);
+      $(id).addEventListener("change", refreshSnippet);
+    });
+    $("btn-gen-copy").addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText($("gen-code-out").textContent);
+        $("btn-gen-copy").textContent = "✅ 已复制到剪贴板";
+        setTimeout(() => { $("btn-gen-copy").textContent = "复制接入代码"; }, 1800);
+      } catch (e) {
+        alert("复制失败，请手动全选复制");
+      }
+    });
+
+    $("sample-select").addEventListener("change", async (e) => {
+      if (e.target.value) {
+        await loadSample(e.target.value);
+        switchPage("studio");
+      }
     });
 
     $("file-input").addEventListener("change", (e) => {
@@ -380,6 +476,7 @@
       return;
     }
     applyLoadedDataset(data);
+    switchPage("studio");
   }
 
   // ==========================================

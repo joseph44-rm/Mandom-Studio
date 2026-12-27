@@ -3,7 +3,10 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Mandom-Studio | 物理世界的 6 秒 Ctrl+Z 时空调试器</title>
+  <meta name="theme-color" content="#0d1119" />
+  <title>Mandom-Studio | 独立时空调试应用</title>
+  <link rel="icon" type="image/svg+xml" href="/static/icon.svg" />
+  <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="stylesheet" href="/static/style.css" />
 </head>
 <body>
@@ -11,176 +14,417 @@
     <div class="drop-card">
       <div class="drop-icon">⏪</div>
       <h2>松开即可导入 .mandom 黑匣子文件</h2>
-      <p>自动执行 CRC16 校验并还原全息时空时间轴</p>
+      <p>自动执行 CRC16 校验并跳转至时空调试台</p>
     </div>
   </div>
 
-  <!-- 顶部导航栏 -->
-  <header class="topbar">
-    <div class="brand">
-      <svg class="brand-logo" viewBox="0 0 36 36" fill="none" aria-hidden="true">
-        <circle cx="18" cy="18" r="15" stroke="#f5c451" stroke-width="2.2" />
-        <path d="M18 8v10l-6 4" stroke="#f5c451" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" />
-        <path d="M8.5 11.5A12 12 0 1 1 6 19" stroke="#22d3a6" stroke-width="1.8" stroke-dasharray="3 2" />
-        <polygon points="5.5,14 9.5,12 7.5,17" fill="#f5c451" />
-      </svg>
-      <div>
-        <div class="brand-title">Mandom-Studio <span class="badge-tag">RM/RC</span></div>
-        <div class="brand-sub">物理世界的 6 秒“Ctrl+Z”与时空调试工作台</div>
-      </div>
-    </div>
+  <div class="app-shell">
+    <!-- 左侧独立应用导航栏 -->
+    <nav class="app-rail" aria-label="主导航">
+      <button class="rail-brand" id="rail-home-logo" title="Mandom-Studio">
+        <img src="/static/icon.svg" alt="Mandom-Studio" />
+      </button>
 
-    <div class="topbar-controls">
-      <label class="select-wrap">
-        <span>实战样本</span>
-        <select id="sample-select"></select>
-      </label>
-
-      <label class="btn btn-secondary file-btn">
-        导入 .mandom
-        <input id="file-input" type="file" accept=".mandom,.bin" hidden />
-      </label>
-
-      <button id="btn-open-sweep" class="btn btn-secondary">批量自动调参</button>
-    </div>
-
-    <div class="topbar-status">
-      <span id="cc-badge" class="status-pill">正在检测编译器...</span>
-      <span class="status-pill muted">协议 MNDM V1.0</span>
-    </div>
-  </header>
-
-  <!-- 主工作区 -->
-  <div class="workspace">
-    <!-- 左侧：3D 视图 + 示波器 + 底部时间轴 -->
-    <main class="main-stage">
-      <section class="visual-row">
-        <!-- 3D 简化车体姿态预览 -->
-        <div class="panel panel-3d">
-          <div class="panel-header">
-            <div class="panel-title">全息 3D 现场还原</div>
-            <div class="legend-inline">
-              <span class="lg red">真实历史</span>
-              <span class="lg green">平行宇宙</span>
-            </div>
-          </div>
-          <div class="canvas-wrap">
-            <canvas id="canvas-3d"></canvas>
-            <div id="hud-overlay" class="hud-overlay"></div>
-          </div>
-        </div>
-
-        <!-- 双线对比高速示波器 -->
-        <div class="panel panel-scope">
-          <div class="panel-header">
-            <div class="scope-tabs" id="scope-tabs">
-              <button class="tab-btn active" data-view="tracking">主跟踪曲线</button>
-              <button class="tab-btn" data-view="output">输出与 P/I/D</button>
-              <button class="tab-btn" data-view="power">功率与 60J 缓冲</button>
-              <button class="tab-btn" data-view="vision">速率与视觉延迟</button>
-            </div>
-            <div class="legend-inline">
-              <span class="lg cyan">目标</span>
-              <span class="lg red">真实</span>
-              <span class="lg green">推演</span>
-              <span class="lg gold">分叉点</span>
-            </div>
-          </div>
-          <div class="canvas-wrap">
-            <canvas id="canvas-scope"></canvas>
-            <div id="scope-tooltip" class="scope-tooltip hidden"></div>
-          </div>
-        </div>
-      </section>
-
-      <!-- 底部剪辑软件式多轨时间轴 -->
-      <section class="panel timeline-dock">
-        <div class="timeline-toolbar">
-          <div class="play-controls">
-            <button id="btn-step-back" class="icon-btn" title="上一帧 (←)">⏮</button>
-            <button id="btn-play" class="icon-btn primary" title="播放/暂停 (Space)">▶</button>
-            <button id="btn-step-fwd" class="icon-btn" title="下一帧 (→)">⏭</button>
-            <select id="speed-select" class="mini-select" title="回放倍速">
-              <option value="0.1">0.1x</option>
-              <option value="0.25" selected>0.25x</option>
-              <option value="0.5">0.5x</option>
-              <option value="1">1.0x</option>
-            </select>
-            <button id="btn-set-fork" class="btn btn-gold-outline" title="将当前播放头设为平行宇宙分叉点">
-              ◆ 设为分叉点
-            </button>
-          </div>
-          <div id="telemetry-bar" class="telemetry-bar"></div>
-        </div>
-
-        <div class="timeline-tracks-wrap">
-          <canvas id="canvas-timeline"></canvas>
-        </div>
-
-        <div id="event-chips" class="event-chips"></div>
-      </section>
-    </main>
-
-    <!-- 右侧检查器：病灶诊断 / 推演控制 / 参数热调 / C 代码编辑器 -->
-    <aside class="inspector-pane">
-      <div class="panel info-card">
-        <div class="info-head">
-          <span id="scene-title" class="scene-title">加载中...</span>
-          <span id="robot-badge" class="badge-mini">--</span>
-        </div>
-        <p id="scene-bug" class="scene-desc">--</p>
-      </div>
-
-      <div class="panel sim-control-card">
-        <div class="mode-row">
-          <label class="mode-radio">
-            <input type="radio" name="sim-mode" value="closed_loop" checked />
-            <span>闭环平行宇宙<br /><small>辨识动力学 + RK4 推演</small></span>
-          </label>
-          <label class="mode-radio">
-            <input type="radio" name="sim-mode" value="shadow" />
-            <span>开环影子重演<br /><small>零模型误差对比输出</small></span>
-          </label>
-        </div>
-
-        <button id="btn-run-sim" class="btn btn-run-gold">
-          ⏪ 开始时间倒流推演（Mandom）
+      <div class="rail-nav">
+        <button class="rail-btn active" data-page="home" title="启动台">
+          <span class="rail-ico">⌂</span>
+          <span>启动台</span>
         </button>
-
-        <div id="verdict-card" class="verdict-card">
-          <div class="verdict-text">拖动时间轴选择分叉点，修改参数或 C 代码后点击推演</div>
-        </div>
-
-        <div id="metrics-grid" class="metrics-grid"></div>
+        <button class="rail-btn" data-page="studio" title="时空调试台">
+          <span class="rail-ico">⏪</span>
+          <span>调试台</span>
+        </button>
+        <button class="rail-btn" data-page="connect" title="STM32 真机接入">
+          <span class="rail-ico">⌁</span>
+          <span>接真车</span>
+        </button>
+        <button class="rail-btn" data-page="protocol" title="RM 协议速查">
+          <span class="rail-ico">☰</span>
+          <span>协议表</span>
+        </button>
       </div>
 
-      <div class="panel editor-card">
-        <div class="inspector-tabs">
-          <button class="itab-btn active" data-itab="params">参数热调</button>
-          <button class="itab-btn" data-itab="code">C 控制代码</button>
-        </div>
-
-        <div id="itab-params" class="itab-body active">
-          <div class="quick-actions">
-            <button id="btn-load-buggy" class="btn btn-xs btn-danger-outline">恢复翻车原参</button>
-            <button id="btn-load-fixed" class="btn btn-xs btn-green-outline">✨ 填入参考修复参数</button>
-          </div>
-          <div id="param-sliders" class="param-sliders"></div>
-          <div id="fix-hint" class="fix-hint"></div>
-        </div>
-
-        <div id="itab-code" class="itab-body">
-          <div class="code-toolbar">
-            <span id="code-filename" class="code-filename">algo.c</span>
-            <span id="compile-status" class="compile-status">修改后点击上方推演自动热编译</span>
-          </div>
-          <div class="code-editor-wrap">
-            <textarea id="code-editor" spellcheck="false"></textarea>
-          </div>
-          <div id="compile-error" class="compile-error hidden"></div>
-        </div>
+      <div class="rail-bottom">
+        <button class="rail-btn" data-page="settings" title="应用设置">
+          <span class="rail-ico">⚙</span>
+          <span>设置</span>
+        </button>
       </div>
-    </aside>
+    </nav>
+
+    <!-- 右侧应用主容器 -->
+    <div class="app-main">
+      <!-- 顶部栏 -->
+      <header class="topbar">
+        <div class="brand">
+          <div>
+            <div class="brand-title">Mandom-Studio <span class="badge-tag">独立工程 V1.1</span></div>
+            <div class="brand-sub" id="topbar-sub">物理世界的 6 秒“Ctrl+Z”与平行宇宙调试应用</div>
+          </div>
+        </div>
+
+        <div class="topbar-controls">
+          <label class="select-wrap" id="sample-select-wrap">
+            <span>当前样本</span>
+            <select id="sample-select"></select>
+          </label>
+
+          <label class="btn btn-secondary file-btn">
+            导入 .mandom
+            <input id="file-input" type="file" accept=".mandom,.bin" hidden />
+          </label>
+
+          <button id="btn-open-sweep" class="btn btn-secondary">批量自动调参</button>
+        </div>
+
+        <div class="topbar-status">
+          <span id="port-badge" class="status-pill muted">端口 :19660</span>
+          <span id="cc-badge" class="status-pill">正在检测编译器...</span>
+        </div>
+      </header>
+
+      <!-- 页面 1：启动台 / 专属工程首页 -->
+      <section id="page-home" class="app-page active">
+        <div class="home-scroll">
+          <div class="hero-card">
+            <div class="hero-left">
+              <div class="hero-kicker">MNDM V1.0 · ROBOMASTER / ROBOCON 专属工具</div>
+              <h1>给机器人装上物理世界的<br /><span>“6 秒时间倒流”</span>调试器</h1>
+              <p class="hero-desc">
+                受 <strong>Betaflight Blackbox</strong>、<strong>PlotJuggler</strong>、<strong>Foxglove</strong>、<strong>Rerun.io</strong>
+                及 <strong>rm-controls</strong> 等开源工程启发，专为 STM32 嵌入式机器人打造的独立黑匣子回放与 C 代码平行宇宙推演应用。
+              </p>
+              <div class="hero-actions">
+                <button class="btn btn-run-gold hero-cta" id="btn-enter-studio">
+                  ⏪ 立即进入时空调试台
+                </button>
+                <label class="btn btn-secondary hero-cta-sec">
+                  导入真机 .mandom 文件
+                  <input type="file" accept=".mandom,.bin" hidden id="home-file-input" />
+                </label>
+                <button class="btn btn-secondary hero-cta-sec" id="btn-go-connect">
+                  生成 STM32 接入代码
+                </button>
+              </div>
+            </div>
+            <div class="hero-right">
+              <div class="hero-stat-grid">
+                <div class="hero-stat">
+                  <div class="stat-num">96 B</div>
+                  <div class="stat-lbl">单帧定长黑匣子开销</div>
+                </div>
+                <div class="hero-stat">
+                  <div class="stat-num">5 s</div>
+                  <div class="stat-lbl">默认环形冻结窗口</div>
+                </div>
+                <div class="hero-stat">
+                  <div class="stat-num">C99</div>
+                  <div class="stat-lbl">零 malloc 车端 SDK</div>
+                </div>
+                <div class="hero-stat">
+                  <div class="stat-num">RK4</div>
+                  <div class="stat-lbl">系统辨识平行宇宙</div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="section-head">
+            <h2>内置 RoboMaster 实战翻车诊断包</h2>
+            <span class="muted-text">点击任意卡片直接打开完整黑匣子切片并开始倒流推演</span>
+          </div>
+          <div id="home-sample-cards" class="sample-card-grid"></div>
+
+          <div class="section-head" style="margin-top: 22px;">
+            <h2>开源生态定位参考</h2>
+            <span class="muted-text">独立自研工程，融合主流开源机器人调试工具的优点</span>
+          </div>
+          <div class="eco-grid">
+            <div class="eco-card">
+              <div class="eco-name">Betaflight Blackbox</div>
+              <div class="eco-tag">飞控黑匣子启发</div>
+              <p>借鉴其 kHz 级环形日志与异常触发思维，拓展至 RM 云台、底盘功率与关节电机。</p>
+            </div>
+            <div class="eco-card">
+              <div class="eco-name">PlotJuggler / Rerun.io</div>
+              <div class="eco-tag">多轨同步回放启发</div>
+              <p>借鉴其高帧率波形对比与统一时间轴视图，并补上“改一行 C 代码就地重演”的能力。</p>
+            </div>
+            <div class="eco-card">
+              <div class="eco-name">Foxglove Studio</div>
+              <div class="eco-tag">应用级工作台启发</div>
+              <p>采用独立侧边栏多视图工作台架构，支持后续平滑打包为 Tauri / Electron 桌面应用。</p>
+            </div>
+            <div class="eco-card">
+              <div class="eco-name">rm-controls / basic_framework</div>
+              <div class="eco-tag">RM 实际工程对齐</div>
+              <p>原生内置 DJI CAN、达妙 MIT、裁判系统 0x0201/0x0202 缓冲能量与 0x0304 键鼠通道。</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 页面 2：时空调试台（核心工作区） -->
+      <section id="page-studio" class="app-page">
+        <div class="workspace">
+          <main class="main-stage">
+            <section class="visual-row">
+              <div class="panel panel-3d">
+                <div class="panel-header">
+                  <div class="panel-title">全息 3D 现场还原</div>
+                  <div class="legend-inline">
+                    <span class="lg red">真实历史</span>
+                    <span class="lg green">平行宇宙</span>
+                  </div>
+                </div>
+                <div class="canvas-wrap">
+                  <canvas id="canvas-3d"></canvas>
+                  <div id="hud-overlay" class="hud-overlay"></div>
+                </div>
+              </div>
+
+              <div class="panel panel-scope">
+                <div class="panel-header">
+                  <div class="scope-tabs" id="scope-tabs">
+                    <button class="tab-btn active" data-view="tracking">主跟踪曲线</button>
+                    <button class="tab-btn" data-view="output">输出与 P/I/D</button>
+                    <button class="tab-btn" data-view="power">功率与 60J 缓冲</button>
+                    <button class="tab-btn" data-view="vision">速率与视觉延迟</button>
+                  </div>
+                  <div class="legend-inline">
+                    <span class="lg cyan">目标</span>
+                    <span class="lg red">真实</span>
+                    <span class="lg green">推演</span>
+                    <span class="lg gold">分叉点</span>
+                  </div>
+                </div>
+                <div class="canvas-wrap">
+                  <canvas id="canvas-scope"></canvas>
+                  <div id="scope-tooltip" class="scope-tooltip hidden"></div>
+                </div>
+              </div>
+            </section>
+
+            <section class="panel timeline-dock">
+              <div class="timeline-toolbar">
+                <div class="play-controls">
+                  <button id="btn-step-back" class="icon-btn" title="上一帧 (←)">⏮</button>
+                  <button id="btn-play" class="icon-btn primary" title="播放/暂停 (Space)">▶</button>
+                  <button id="btn-step-fwd" class="icon-btn" title="下一帧 (→)">⏭</button>
+                  <select id="speed-select" class="mini-select" title="回放倍速">
+                    <option value="0.1">0.1x</option>
+                    <option value="0.25" selected>0.25x</option>
+                    <option value="0.5">0.5x</option>
+                    <option value="1">1.0x</option>
+                  </select>
+                  <button id="btn-set-fork" class="btn btn-gold-outline" title="将当前播放头设为平行宇宙分叉点">
+                    ◆ 设为分叉点
+                  </button>
+                </div>
+                <div id="telemetry-bar" class="telemetry-bar"></div>
+              </div>
+
+              <div class="timeline-tracks-wrap">
+                <canvas id="canvas-timeline"></canvas>
+              </div>
+
+              <div id="event-chips" class="event-chips"></div>
+            </section>
+          </main>
+
+          <aside class="inspector-pane">
+            <div class="panel info-card">
+              <div class="info-head">
+                <span id="scene-title" class="scene-title">加载中...</span>
+                <span id="robot-badge" class="badge-mini">--</span>
+              </div>
+              <p id="scene-bug" class="scene-desc">--</p>
+            </div>
+
+            <div class="panel sim-control-card">
+              <div class="mode-row">
+                <label class="mode-radio">
+                  <input type="radio" name="sim-mode" value="closed_loop" checked />
+                  <span>闭环平行宇宙<br /><small>辨识动力学 + RK4 推演</small></span>
+                </label>
+                <label class="mode-radio">
+                  <input type="radio" name="sim-mode" value="shadow" />
+                  <span>开环影子重演<br /><small>零模型误差对比输出</small></span>
+                </label>
+              </div>
+
+              <button id="btn-run-sim" class="btn btn-run-gold">
+                ⏪ 开始时间倒流推演（Mandom）
+              </button>
+
+              <div id="verdict-card" class="verdict-card">
+                <div class="verdict-text">拖动时间轴选择分叉点，修改参数或 C 代码后点击推演</div>
+              </div>
+
+              <div id="metrics-grid" class="metrics-grid"></div>
+            </div>
+
+            <div class="panel editor-card">
+              <div class="inspector-tabs">
+                <button class="itab-btn active" data-itab="params">参数热调</button>
+                <button class="itab-btn" data-itab="code">C 控制代码</button>
+              </div>
+
+              <div id="itab-params" class="itab-body active">
+                <div class="quick-actions">
+                  <button id="btn-load-buggy" class="btn btn-xs btn-danger-outline">恢复翻车原参</button>
+                  <button id="btn-load-fixed" class="btn btn-xs btn-green-outline">✨ 填入参考修复参数</button>
+                </div>
+                <div id="param-sliders" class="param-sliders"></div>
+                <div id="fix-hint" class="fix-hint"></div>
+              </div>
+
+              <div id="itab-code" class="itab-body">
+                <div class="code-toolbar">
+                  <span id="code-filename" class="code-filename">algo.c</span>
+                  <span id="compile-status" class="compile-status">修改后点击上方推演自动热编译</span>
+                </div>
+                <div class="code-editor-wrap">
+                  <textarea id="code-editor" spellcheck="false"></textarea>
+                </div>
+                <div id="compile-error" class="compile-error hidden"></div>
+              </div>
+            </div>
+          </aside>
+        </div>
+      </section>
+
+      <!-- 页面 3：STM32 真机接入与代码生成器 -->
+      <section id="page-connect" class="app-page">
+        <div class="subpage-scroll">
+          <h2>STM32 真机接入与 C99 代码生成器</h2>
+          <p class="subpage-desc">选择你的车型与主控 RAM 预算，一键生成可直接放入 Keil / CubeIDE / CLion 工程的 <code>mandom_blackbox</code> 接入代码。</p>
+
+          <div class="connect-layout">
+            <div class="panel form-card">
+              <label class="form-field">
+                <span>车型 / 子系统模板</span>
+                <select id="gen-type" class="ctrl-input">
+                  <option value="1">云台单轴旋转系统（Yaw/Pitch）</option>
+                  <option value="2">全向/麦轮底盘与 60J 缓冲能量</option>
+                  <option value="3">达妙 DM4310 关节 MIT 模式</option>
+                </select>
+              </label>
+              <label class="form-field">
+                <span>控制环采样率 (Hz)</span>
+                <select id="gen-hz" class="ctrl-input">
+                  <option value="500">500 Hz（推荐 STM32F407 C板）</option>
+                  <option value="1000" selected>1000 Hz（推荐 STM32H723 / H743）</option>
+                </select>
+              </label>
+              <label class="form-field">
+                <span>环形冻结窗口时长 (秒)</span>
+                <select id="gen-sec" class="ctrl-input">
+                  <option value="3">3 秒（更省 RAM）</option>
+                  <option value="5" selected>5 秒（推荐标准窗口）</option>
+                  <option value="6">6 秒（Mandom 经典窗口）</option>
+                </select>
+              </label>
+              <label class="form-field">
+                <span>车名 / 场景标签</span>
+                <input id="gen-name" class="ctrl-input" type="text" value="步兵云台Yaw-1号车" />
+              </label>
+              <div id="gen-ram-hint" class="fix-hint"></div>
+              <button id="btn-gen-copy" class="btn btn-run-gold" style="margin-top: 8px;">复制接入代码</button>
+            </div>
+
+            <div class="panel code-preview-card">
+              <div class="panel-header">
+                <span class="panel-title">生成的车端接入代码（mandom_user_port.c）</span>
+                <span class="muted-text">依赖 sdk/c/mandom_blackbox.h &amp; .c</span>
+              </div>
+              <pre id="gen-code-out" class="code-pre"></pre>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 页面 4：RoboMaster 协议与规则速查 -->
+      <section id="page-protocol" class="app-page">
+        <div class="subpage-scroll">
+          <h2>RoboMaster 常用总线与 .mandom 协议速查</h2>
+          <p class="subpage-desc">方便电控、视觉与机械同学在同一应用内对照帧 ID 与物理含义，快速定位异常。</p>
+
+          <div class="proto-grid">
+            <div class="panel proto-card">
+              <h3>DJI 电机 CAN 协议（1 Mbps）</h3>
+              <table class="sweep-table">
+                <thead><tr><th>帧 ID</th><th>方向</th><th>含义</th></tr></thead>
+                <tbody>
+                  <tr><td>0x200</td><td>主控 → 电调</td><td>控制 M3508/M2006（ID 1~4）电流</td></tr>
+                  <tr><td>0x1FF</td><td>主控 → 电调</td><td>控制 M3508/M2006（ID 5~8）或 GM6020</td></tr>
+                  <tr><td>0x2FF</td><td>主控 → 电调</td><td>控制 GM6020（ID 5~7）电压/电流</td></tr>
+                  <tr><td>0x201~0x20B</td><td>电调 → 主控</td><td>反馈机械角(0~8191)、RPM、实际电流、温度</td></tr>
+                </tbody>
+              </table>
+            </div>
+
+            <div class="panel proto-card">
+              <h3>裁判系统关键命令码（V1.7 ~ V1.9+）</h3>
+              <table class="sweep-table">
+                <thead><tr><th>cmd_id</th><th>频率</th><th>核心监控字段</th></tr></thead>
+                <tbody>
+                  <tr><td>0x0201</td><td>10 Hz</td><td>血量上限、底盘功率上限、三路 24V 供电状态位</td></tr>
+                  <tr><td>0x0202</td><td>10~50 Hz</td><td>实时底盘功率、<strong>60J 缓冲能量</strong>、枪口热量</td></tr>
+                  <tr><td>0x0304</td><td>30 Hz</td><td>图传链路键鼠遥控（打开二级 UI 易断发，需超时保护）</td></tr>
+                </tbody>
+              </table>
+            </div>
+
+            <div class="panel proto-card">
+              <h3>.mandom 二进制文件结构（小端序 / CRC16）</h3>
+              <table class="sweep-table">
+                <thead><tr><th>区块</th><th>字节数</th><th>说明</th></tr></thead>
+                <tbody>
+                  <tr><td>File Header</td><td>64 B</td><td>魔数 MNDM、版本 0x0100、车型、采样率、触发下标</td></tr>
+                  <tr><td>Frame × N</td><td>96 B / 帧</td><td>时间戳、目标/反馈/速率、PID分量、CAN、功率/缓冲、视觉与故障位</td></tr>
+                  <tr><td>File Footer</td><td>4 B</td><td>整包 CRC16-CCITT 校验值 + 预留</td></tr>
+                </tbody>
+              </table>
+            </div>
+
+            <div class="panel proto-card">
+              <h3>达妙关节电机（DM4310 MIT 模式）</h3>
+              <table class="sweep-table">
+                <thead><tr><th>参数</th><th>作用</th><th>常见翻车原因</th></tr></thead>
+                <tbody>
+                  <tr><td>P_des / Kp</td><td>期望位置与虚拟刚度</td><td>Kp 过高导致过坎瞬间反弹剧烈</td></tr>
+                  <tr><td>V_des / Kd</td><td>期望速度与虚拟阻尼</td><td>Kd 过低无法耗散冲击能量</td></tr>
+                  <tr><td>T_ff</td><td>前馈力矩补偿</td><td>未结合重力矩前馈导致静态下垂</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 页面 5：应用设置与桌面化信息 -->
+      <section id="page-settings" class="app-page">
+        <div class="subpage-scroll">
+          <h2>应用设置与工程信息</h2>
+          <p class="subpage-desc">Mandom-Studio 是一个完全独立的开源工程，使用专属端口与独立窗口模式运行。</p>
+          <div class="proto-grid">
+            <div class="panel proto-card">
+              <h3>运行环境状态</h3>
+              <div id="settings-info" class="settings-list"></div>
+            </div>
+            <div class="panel proto-card">
+              <h3>桌面应用化路线</h3>
+              <ul class="roadmap-list">
+                <li><strong>当前（V1.1）</strong>：已启用独立无地址栏桌面窗口模式（<code>--app</code>）+ PWA 图标清单 + 专属端口 <code>19660</code>。</li>
+                <li><strong>下一阶段（V1.2）</strong>：接入 USB CDC / 串口一键拉取真机黑匣子并实时显示波形。</li>
+                <li><strong>打包阶段（V2.0）</strong>：使用 Tauri / PyInstaller 打包为免环境单文件 <code>Mandom-Studio.exe</code>，内置便携 Clang/Zig CC 热编译器。</li>
+              </ul>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
   </div>
 
   <!-- 批量自动调参弹窗 -->

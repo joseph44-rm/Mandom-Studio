@@ -1,6 +1,6 @@
 @echo off
 chcp 65001 >nul
-title Mandom-Studio 物理时空调试工作台
+title Mandom-Studio 独立桌面应用
 cd /d "%~dp0"
 
 set "PY_CMD="
@@ -18,6 +18,6 @@ if not defined PY_CMD (
     exit /b 1
 )
 
-echo [Mandom-Studio] 使用解释器: %PY_CMD%
+echo [Mandom-Studio] 正在以独立桌面应用窗口启动（专属端口 19660）...
 "%PY_CMD%" studio\server.py
 pause

@@ -1,0 +1,16 @@
+{
+  "name": "Mandom-Studio 物理时空调试工作台",
+  "short_name": "Mandom-Studio",
+  "description": "面向 RoboMaster / Robocon 的嵌入式 6 秒时间倒流黑匣子与平行宇宙调试应用",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0a0d12",
+  "theme_color": "#0d1119",
+  "icons": [
+    {
+      "src": "/static/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}

@@ -1,17 +1,20 @@
-"""Mandom-Studio 本地工作台 HTTP 后端服务（零第三方依赖，仅使用 Python 标准库）。"""
+"""Mandom-Studio 独立桌面应用本地后端服务（专属端口 19660，避免与 8765 等仿真冲突）。"""
 
 from __future__ import annotations
 
 import base64
 import json
 import mimetypes
+import shutil
+import socket
+import subprocess
 import sys
 import traceback
 import uuid
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Dict, Any, Tuple, List
+from typing import Dict, Any, Tuple, List, Optional
 from urllib.parse import urlparse, parse_qs
 
 STUDIO_DIR = Path(__file__).resolve().parent
@@ -35,20 +38,98 @@ from demo_generator import (
 from sim_engine import simulate_counterfactual, sweep_parameters
 
 WEB_DIR = STUDIO_DIR / "web"
+DEFAULT_PORT = 19660
+ACTIVE_PORT = DEFAULT_PORT
 
 # 内存缓存已上传的自定义 .mandom 黑匣子
 UPLOAD_CACHE: Dict[str, Tuple[MandomHeader, List[MandomFrame], Dict[str, Any]]] = {}
 
 
+def pick_free_port(start_port: int = DEFAULT_PORT, span: int = 30) -> int:
+    """从专属端口段自动选择可用端口，彻底避免与其他本地仿真服务冲突。"""
+    for port in range(start_port, start_port + span):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            try:
+                s.bind(("127.0.0.1", port))
+                return port
+            except OSError:
+                continue
+    return 0
+
+
+def generate_stm32_snippet(robot_type: int, sample_rate_hz: int, window_sec: int, scene_name: str) -> str:
+    """根据用户选择的车型与主控参数，生成可直接粘贴进 STM32 工程的 C99 接入代码。"""
+    total_frames = max(200, min(10000, sample_rate_hz * window_sec))
+    post_frames = max(50, total_frames // 5)
+    ram_kb = round((total_frames * 96) / 1024.0, 1)
+    type_enum = {
+        1: "MANDOM_ROBOT_GIMBAL_1AXIS",
+        2: "MANDOM_ROBOT_CHASSIS_POWER",
+        3: "MANDOM_ROBOT_JOINT_MIT",
+    }.get(robot_type, "MANDOM_ROBOT_GENERIC")
+    trig_cond = {
+        1: "if (fabsf(frm.rate) > 320.0f || abs(frm.motor_current) >= 16000) {\n        frm.fault_flags |= MANDOM_FAULT_OSC_DETECTED;\n        Mandom_Trigger(&g_blackbox, MANDOM_TRIG_GYRO_SPIKE);\n    }",
+        2: "if (frm.ref_buffer_energy < 15.0f) {\n        frm.fault_flags |= MANDOM_FAULT_BUFFER_LOW;\n        Mandom_Trigger(&g_blackbox, MANDOM_TRIG_POWER_BUFFER);\n    }\n    if ((frm.power_24v_mask & 0x02u) == 0u) {\n        frm.fault_flags |= MANDOM_FAULT_24V_OFF;\n        Mandom_Trigger(&g_blackbox, MANDOM_TRIG_POWER_CUTOFF);\n    }",
+        3: "if (fabsf(frm.rate) > 12.0f) {\n        frm.fault_flags |= MANDOM_FAULT_OSC_DETECTED;\n        Mandom_Trigger(&g_blackbox, MANDOM_TRIG_GYRO_SPIKE);\n    }",
+    }.get(robot_type, "if (abs(frm.motor_current) >= 15000) {\n        Mandom_Trigger(&g_blackbox, MANDOM_TRIG_OVERCURRENT);\n    }")
+
+    return f"""/* 自动生成：Mandom-Studio STM32 黑匣子接入代码
+ * 预计静态 RAM 占用：{ram_kb} KB（{sample_rate_hz}Hz × {window_sec}s = {total_frames} 帧，单帧 96B）
+ */
+#include "mandom_blackbox.h"
+#include <math.h>
+#include <stdlib.h>
+
+static MandomFrame_t g_mandom_buf[{total_frames}];
+static MandomBlackbox_t g_blackbox;
+
+void Mandom_UserInit(void)
+{{
+    Mandom_Init(&g_blackbox,
+                g_mandom_buf,
+                {total_frames}u,
+                {post_frames}u,          /* 异常后补录 {round(post_frames / sample_rate_hz, 2)}s */
+                {sample_rate_hz}u,
+                {type_enum},
+                "{scene_name}");
+}}
+
+void Mandom_UserTick(void)
+{{
+    MandomFrame_t frm = {{0}};
+    frm.timestamp_us      = DWT_GetMicros();
+    frm.target            = ctrl.target;
+    frm.measure           = ctrl.measure;
+    frm.rate              = ctrl.rate;
+    frm.cmd_out           = ctrl.cmd_out;
+    frm.p_term            = ctrl.p_term;
+    frm.i_term            = ctrl.i_term;
+    frm.d_term            = ctrl.d_term;
+    frm.motor_raw_angle   = motor.ecd;
+    frm.motor_rpm         = motor.speed_rpm;
+    frm.motor_current     = motor.given_current;
+    frm.ref_power_limit   = referee.robot_status.chassis_power_limit;
+    frm.ref_power_actual  = referee.power_heat.chassis_power;
+    frm.ref_buffer_energy = referee.power_heat.chassis_power_buffer;
+    frm.vision_target     = vision.target;
+    frm.vision_age_ms     = vision.age_ms;
+    frm.vision_valid      = vision.valid;
+    frm.power_24v_mask    = referee.power_24v_mask;
+
+    /* 异常自动冻结触发条件 */
+    {trig_cond}
+
+    Mandom_PushFrame(&g_blackbox, &frm);
+}}
+"""
+
+
 def _load_dataset(sample_id: str) -> Tuple[MandomHeader, List[MandomFrame], Dict[str, Any], str]:
     if sample_id in UPLOAD_CACHE:
         hdr, frms, meta = UPLOAD_CACHE[sample_id]
-        code = get_sample_code("gimbal_crash")
-        if hdr.robot_type == 2:
-            code = get_sample_code("chassis_power")
-        elif hdr.robot_type == 3:
-            code = get_sample_code("dm4310_mit")
-        return hdr, frms, meta, code
+        fallback_id = "chassis_power" if hdr.robot_type == 2 else ("dm4310_mit" if hdr.robot_type == 3 else "gimbal_crash")
+        return hdr, frms, meta, get_sample_code(fallback_id)
 
     if sample_id not in SAMPLE_METADATA:
         raise FileNotFoundError(f"未找到指定样本: {sample_id}")
@@ -60,11 +141,45 @@ def _load_dataset(sample_id: str) -> Tuple[MandomHeader, List[MandomFrame], Dict
     return hdr, frms, meta, get_sample_code(sample_id)
 
 
+def _find_app_browser() -> Optional[str]:
+    """优先查找 Edge/Chrome 用于启动无地址栏独立桌面应用窗口。"""
+    candidates = [
+        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+        r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+        r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+    ]
+    for p in candidates:
+        if Path(p).exists():
+            return p
+    for name in ("msedge", "google-chrome", "chromium", "chrome"):
+        found = shutil.which(name)
+        if found:
+            return found
+    return None
+
+
+def launch_ui(url: str, app_mode: bool = True) -> None:
+    if app_mode:
+        browser = _find_app_browser()
+        if browser:
+            try:
+                subprocess.Popen([
+                    browser,
+                    f"--app={url}",
+                    "--window-size=1440,900",
+                    "--disable-features=TranslateUI",
+                ])
+                return
+            except OSError:
+                pass
+    webbrowser.open(url)
+
+
 class MandomHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
     def log_message(self, format: str, *args) -> None:
-        # 保持终端输出清爽，仅在异常或重要事件时打印
         return
 
     def _send_json(self, code: int, payload: Dict[str, Any]) -> None:
@@ -87,6 +202,10 @@ class MandomHandler(BaseHTTPRequestHandler):
             ctype = "text/css; charset=utf-8"
         elif path.suffix == ".html":
             ctype = "text/html; charset=utf-8"
+        elif path.suffix == ".svg":
+            ctype = "image/svg+xml"
+        elif path.suffix == ".webmanifest":
+            ctype = "application/manifest+json; charset=utf-8"
         data = path.read_bytes()
         self.send_response(200)
         self.send_header("Content-Type", ctype or "application/octet-stream")
@@ -108,8 +227,11 @@ class MandomHandler(BaseHTTPRequestHandler):
         qs = parse_qs(parsed.query)
 
         try:
-            if path == "/" or path == "/index.html":
+            if path in ("/", "/index.html"):
                 self._send_file(WEB_DIR / "index.html")
+                return
+            if path == "/manifest.webmanifest":
+                self._send_file(WEB_DIR / "manifest.webmanifest")
                 return
             if path.startswith("/static/"):
                 rel = path[len("/static/"):]
@@ -124,7 +246,9 @@ class MandomHandler(BaseHTTPRequestHandler):
                 self._send_json(200, {
                     "ok": True,
                     "app": "Mandom-Studio",
-                    "version": "1.0.0",
+                    "version": "1.1.0",
+                    "port": ACTIVE_PORT,
+                    "repo": "https://github.com/joseph44-rm/Mandom-Studio",
                     "compiler": get_compiler_info(),
                     "sample_count": len(SAMPLE_METADATA),
                 })
@@ -139,6 +263,7 @@ class MandomHandler(BaseHTTPRequestHandler):
                         "subtitle": m["subtitle"],
                         "robot_type": m["robot_type"],
                         "filename": m["filename"],
+                        "bug_summary": m["bug_summary"],
                     })
                 self._send_json(200, {"ok": True, "samples": items})
                 return
@@ -155,6 +280,17 @@ class MandomHandler(BaseHTTPRequestHandler):
                     "code": code,
                     "events": events,
                     "frames": [f.to_compact_dict() for f in frms],
+                })
+                return
+
+            if path == "/api/snippet":
+                rtype = int((qs.get("type") or ["1"])[0])
+                hz = int((qs.get("hz") or ["1000"])[0])
+                sec = int((qs.get("sec") or ["5"])[0])
+                name = (qs.get("name") or ["步兵云台Yaw-1号车"])[0]
+                self._send_json(200, {
+                    "ok": True,
+                    "code": generate_stm32_snippet(rtype, hz, sec, name),
                 })
                 return
 
@@ -262,34 +398,40 @@ class MandomHandler(BaseHTTPRequestHandler):
             })
 
 
-def create_server(host: str = "127.0.0.1", port: int = 8765) -> ThreadingHTTPServer:
+def create_server(host: str = "127.0.0.1", port: int = DEFAULT_PORT) -> ThreadingHTTPServer:
+    global ACTIVE_PORT
     ensure_all_samples()
-    return ThreadingHTTPServer((host, port), MandomHandler)
+    srv = ThreadingHTTPServer((host, port), MandomHandler)
+    ACTIVE_PORT = srv.server_address[1]
+    return srv
 
 
 def main() -> None:
-    port = 8765
-    if len(sys.argv) > 1:
-        try:
-            port = int(sys.argv[1])
-        except ValueError:
-            pass
+    requested_port = None
     no_browser = "--no-browser" in sys.argv
+    app_mode = "--browser-tab" not in sys.argv
+    for arg in sys.argv[1:]:
+        if arg.isdigit():
+            requested_port = int(arg)
+
+    port = requested_port if requested_port is not None else pick_free_port(DEFAULT_PORT, 30)
     srv = create_server("127.0.0.1", port)
-    url = f"http://127.0.0.1:{port}"
+    actual_port = srv.server_address[1]
+    url = f"http://127.0.0.1:{actual_port}/"
     cc = get_compiler_info()
-    print("=" * 60)
-    print("  Mandom-Studio | 物理世界的 6 秒 Ctrl+Z 时空调试工作台")
-    print(f"  工作台地址: {url}")
-    print(f"  C 热编译器: {cc['version']} ({cc['path'] or '未找到'})")
-    print("  按 Ctrl+C 停止服务")
-    print("=" * 60)
+    print("=" * 64)
+    print("  Mandom-Studio 独立应用服务已启动")
+    print(f"  专属地址: {url}  (已避开常见仿真端口 8765)")
+    print(f"  窗口模式: {'独立桌面应用窗口 (--app)' if app_mode else '默认浏览器标签页'}")
+    print(f"  C 热编译器: {cc['version']}")
+    print("  按 Ctrl+C 安全退出应用")
+    print("=" * 64)
     if not no_browser:
-        webbrowser.open(url)
+        launch_ui(url, app_mode=app_mode)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
-        print("\n[Mandom-Studio] 已安全停止。")
+        print("\n[Mandom-Studio] 应用已安全退出。")
     finally:
         srv.server_close()
 

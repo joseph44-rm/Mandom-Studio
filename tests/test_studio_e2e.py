@@ -103,14 +103,18 @@ def test_simulation_all_three_cases() -> None:
 
 
 def test_http_api() -> None:
-    # 静态资源检查
-    for static_path in ("/", "/static/style.css", "/static/app.js"):
+    # 静态资源与独立应用清单检查
+    for static_path in ("/", "/static/style.css", "/static/app.js", "/static/icon.svg", "/manifest.webmanifest"):
         st, body = _dispatch_http("GET", static_path)
-        assert st == 200 and len(body) > 500, f"静态资源异常: {static_path} status={st}"
+        assert st == 200 and len(body) > 200, f"静态资源异常: {static_path} status={st}"
 
     st, raw = _dispatch_http("GET", "/api/info")
     info = json.loads(raw.decode("utf-8"))
-    assert st == 200 and info["ok"] and info["sample_count"] == 3
+    assert st == 200 and info["ok"] and info["sample_count"] == 3 and info["app"] == "Mandom-Studio"
+
+    st, raw = _dispatch_http("GET", "/api/snippet?type=2&hz=500&sec=3&name=底盘测试")
+    snip = json.loads(raw.decode("utf-8"))
+    assert st == 200 and snip["ok"] and "MANDOM_ROBOT_CHASSIS_POWER" in snip["code"] and "1500" in snip["code"]
 
     st, raw = _dispatch_http("GET", "/api/samples")
     samples = json.loads(raw.decode("utf-8"))
