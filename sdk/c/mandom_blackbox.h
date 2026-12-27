@@ -151,7 +151,11 @@ typedef struct MANDOM_PACKED {
 /**
  * @brief 128 字节控制器内部状态快照（Checkpoint）
  *
- * 用于解决黑匣子仅截取运行中间一段时“缺少历史内部状态导致回放失真”的问题。
+ * 【明确语义定义：pre_step（控制算法执行前状态）】
+ *   本快照必须保存第 k 帧调用 Mandom_AlgoStep(in[k], &state, &param, &out[k]) 【之前】的 state。
+ *   这样 PC 端在恢复 timestamp_us 对应的快照后，直接执行第 k 帧即可得到与真机完全一致的 out[k]，
+ *   绝不会漏步或重复推进。
+ *
  * 建议低频周期性保存（如每 50~100ms 存一条，50 条仅占 6.25 KB RAM）或在环形窗口首帧保存。
  * 字段与 mandom_algo_api.h 中的 MandomAlgoState_t 严格 1:1 对应。
  */

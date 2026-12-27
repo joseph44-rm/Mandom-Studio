@@ -300,12 +300,19 @@ def _apply_checkpoint(state: MandomAlgoState, ckpt: MandomCheckpoint | Dict[str,
         state.user_mem[i] = float(um[i]) if i < len(um) else 0.0
 
 
+CHECKPOINT_SEMANTICS = "pre_step"
+CHECKPOINT_SEMANTICS_LABEL = "控制算法执行前状态 (pre_step)"
+
+
 def _find_nearest_checkpoint(
     frames: List[MandomFrame],
     target_idx: int,
     checkpoints: Optional[List[MandomCheckpoint]],
 ) -> Tuple[Optional[int], Optional[MandomCheckpoint]]:
-    """查找时间戳 <= frames[target_idx].timestamp_us 的最近 Checkpoint 及其对应帧索引。"""
+    """
+    查找时间戳 <= frames[target_idx].timestamp_us 的最近有效 Checkpoint 及其对应帧索引。
+    （快照语义固定为 pre_step：保存调用 algo.step(frame[ck_idx]) 之前的控制器状态。）
+    """
     if not checkpoints or not frames:
         return None, None
     target_ts = frames[target_idx].timestamp_us
@@ -355,25 +362,135 @@ def _prepare_controller_state(
     checkpoints: Optional[List[MandomCheckpoint]] = None,
     initial_checkpoint: Optional[Dict[str, Any]] = None,
     use_checkpoint: bool = True,
+    scope: str = "select_in_log",
 ) -> Tuple[MandomAlgoState, Dict[str, Any]]:
     """
-    构建 target_index 时刻（调用 algo.step(frame[target_index]) 之前）的控制器状态。
-    优先级：显式 initial_checkpoint > 文件内 <= target_index 的最近 MCKP 快照 > 冷启动从 0 预热。
+    统一的状态初始化核心（供一致性自检、影子回放、闭环推演、参数扫描共用同一套逻辑）。
+
+    快照语义：
+      每条 Checkpoint 保存的是调用 algo.step(frame[ck_idx]) 之前的控制器状态（pre_step）。
+      因此从 ck_idx 预热执行 range(ck_idx, target_index) 后，刚好到达 target_index 执行前的精确状态。
+
+    场景区分（scope）：
+      - "select_in_log"（默认）：用户在完整日志中选择回放起点 target_index，自动在完整日志与快照表
+        中寻找 <= target_index 最近的 Checkpoint 并向后预热至 target_index；无快照时从第 0 帧冷启动。
+      - "truncated_log"：模拟/处理已经被物理截断的文件（target_index 之前的帧不可用）。
+        若恰好存在对齐 target_index 的快照则精确恢复；若仅存在更早快照但缺少中间过渡帧，明确标注
+        missing_bridge_frames；若完全无快照则标注 cold_warmup_truncated。
     """
+    if scope not in ("select_in_log", "truncated_log"):
+        scope = "select_in_log"
+    scope_label = "完整日志内选定起点" if scope == "select_in_log" else "已截断日志起点"
+
     state = MandomAlgoState()
     algo_in = MandomAlgoInput()
     algo_out = MandomAlgoOutput()
+    target_ts = frames[target_index].timestamp_us
 
-    if use_checkpoint and initial_checkpoint is not None:
-        _apply_checkpoint(state, initial_checkpoint)
-        return state, {
-            "source": "explicit_checkpoint",
-            "source_label": "显式注入状态快照",
-            "checkpoint_index": target_index,
-            "checkpoint_t_ms": round(frames[target_index].timestamp_us / 1000.0, 2),
-            "warmup_steps": 0,
+    def make_info(
+        source: str,
+        source_label: str,
+        ck_idx: Optional[int],
+        ck_t_ms: Optional[float],
+        warmup_steps: int,
+        missing_bridge: int,
+        confidence: str,
+        confidence_label: str,
+        note: str,
+    ) -> Dict[str, Any]:
+        return {
+            "source": source,
+            "source_label": source_label,
+            "scope": scope,
+            "scope_label": scope_label,
+            "checkpoint_semantics": CHECKPOINT_SEMANTICS,
+            "checkpoint_semantics_label": CHECKPOINT_SEMANTICS_LABEL,
+            "checkpoint_index": ck_idx,
+            "checkpoint_t_ms": ck_t_ms,
+            "warmup_steps": warmup_steps,
+            "missing_bridge_frames": missing_bridge,
+            "recovery_confidence": confidence,
+            "recovery_confidence_label": confidence_label,
+            "note": note,
         }
 
+    # 1. 显式传入的 initial_checkpoint 优先级最高
+    if use_checkpoint and initial_checkpoint is not None:
+        _apply_checkpoint(state, initial_checkpoint)
+        t_ms = round(target_ts / 1000.0, 2)
+        return state, make_info(
+            source="explicit_checkpoint",
+            source_label="显式注入 pre_step 状态快照",
+            ck_idx=target_index,
+            ck_t_ms=t_ms,
+            warmup_steps=0,
+            missing_bridge=0,
+            confidence="high",
+            confidence_label="高（精确恢复）",
+            note=f"已直接恢复起点 {t_ms:.3f}ms 处的显式 pre_step 状态快照（无需预热）。",
+        )
+
+    # 2. 处理“已截断日志”场景（禁止使用 target_index 之前的过渡帧）
+    if scope == "truncated_log":
+        step_us = int(round(nominal_dt * 1_000_000))
+        if len(frames) >= 2:
+            d0 = frames[1].timestamp_us - frames[0].timestamp_us
+            if d0 > 0:
+                step_us = d0
+
+        exact_ck: Optional[MandomCheckpoint] = None
+        earlier_ck: Optional[MandomCheckpoint] = None
+        if use_checkpoint and checkpoints:
+            for ck in checkpoints:
+                if ck.timestamp_us <= target_ts:
+                    if abs(target_ts - ck.timestamp_us) <= step_us // 2 + 1:
+                        exact_ck = ck
+                    elif earlier_ck is None or ck.timestamp_us > earlier_ck.timestamp_us:
+                        earlier_ck = ck
+
+        if exact_ck is not None:
+            _apply_checkpoint(state, exact_ck)
+            ck_ms = round(exact_ck.timestamp_us / 1000.0, 2)
+            return state, make_info(
+                source="checkpoint_exact",
+                source_label=f"截断起点精确快照 (@{ck_ms / 1000.0:.3f}s)",
+                ck_idx=target_index,
+                ck_t_ms=ck_ms,
+                warmup_steps=0,
+                missing_bridge=0,
+                confidence="high",
+                confidence_label="高（精确恢复）",
+                note=f"截断起点恰有对应的 pre_step 快照（{ck_ms:.2f}ms），已精确恢复。",
+            )
+
+        if earlier_ck is not None:
+            missing_frames = max(1, int(round((target_ts - earlier_ck.timestamp_us) / max(1, step_us))))
+            ck_ms = round(earlier_ck.timestamp_us / 1000.0, 2)
+            return state, make_info(
+                source="missing_bridge_frames",
+                source_label=f"缺少过渡帧（最近快照 @{ck_ms / 1000.0:.3f}s）",
+                ck_idx=None,
+                ck_t_ms=ck_ms,
+                warmup_steps=0,
+                missing_bridge=missing_frames,
+                confidence="low",
+                confidence_label="低（缺少过渡帧）",
+                note=f"检测到更早快照 @{ck_ms / 1000.0:.3f}s，但日志已截断，缺少 {missing_frames} 个过渡帧，无法无损预热至起点，已退回零状态。",
+            )
+
+        return state, make_info(
+            source="cold_warmup_truncated",
+            source_label="截断日志无快照（冷启动零状态）",
+            ck_idx=None,
+            ck_t_ms=None,
+            warmup_steps=0,
+            missing_bridge=0,
+            confidence="low",
+            confidence_label="低（起点无快照）",
+            note="日志已截断且起点缺少 pre_step Checkpoint 快照，只能从零状态冷启动，回放可能明显失真。",
+        )
+
+    # 3. 完整日志内选定起点（默认）：寻找 <= target_index 的最近有效快照并预热过渡帧
     ck_idx, ck = (None, None)
     if use_checkpoint:
         ck_idx, ck = _find_nearest_checkpoint(frames, target_index, checkpoints)
@@ -381,14 +498,32 @@ def _prepare_controller_state(
     if ck_idx is not None and ck is not None:
         _apply_checkpoint(state, ck)
         start_k = ck_idx
-        source = "checkpoint"
-        label = f"MCKP 状态快照恢复 (@{ck.timestamp_us / 1000.0:.3f}s)"
         ck_t_ms = round(ck.timestamp_us / 1000.0, 2)
+        warmup_steps = max(0, target_index - start_k)
+        if warmup_steps == 0:
+            source = "checkpoint_exact"
+            label = f"MCKP 精确快照 (@{ck.timestamp_us / 1000.0:.3f}s)"
+            note = f"起点恰与 pre_step 快照重合（{ck.timestamp_us / 1000.0:.3f}s），直接恢复零预热。"
+        else:
+            source = "checkpoint_warmup"
+            label = f"MCKP 快照预热 (@{ck.timestamp_us / 1000.0:.3f}s + {warmup_steps}帧)"
+            note = f"已从最近 pre_step 快照 @{ck.timestamp_us / 1000.0:.3f}s 预热 {warmup_steps} 帧过渡至 {target_ts / 1000.0:.3f}s。"
+        confidence = "high"
+        confidence_label = "高（精确恢复）"
     else:
         start_k = 0
-        source = "cold_warmup"
-        label = "冷启动零状态预热（无快照）"
         ck_t_ms = None
+        warmup_steps = target_index
+        source = "cold_warmup_full"
+        label = f"冷启动从第0帧预热（{warmup_steps}帧）"
+        if target_index == 0:
+            confidence = "high"
+            confidence_label = "高（完整日志起点）"
+            note = "从完整日志第 0 帧冷启动，与初始状态一致。"
+        else:
+            confidence = "medium"
+            confidence_label = "中（无快照，全历史预热）"
+            note = f"未启用/未找到快照，已从完整日志第 0 帧预热 {warmup_steps} 帧；若日志录制前车已运行，仍可能缺失初始历史。"
 
     for k in range(start_k, target_index):
         f = frames[k]
@@ -407,13 +542,17 @@ def _prepare_controller_state(
         algo_in.ctrl_mode = float(f.ctrl_mode)
         algo.step(algo_in, state, p_struct, algo_out)
 
-    return state, {
-        "source": source,
-        "source_label": label,
-        "checkpoint_index": ck_idx,
-        "checkpoint_t_ms": ck_t_ms,
-        "warmup_steps": max(0, target_index - start_k),
-    }
+    return state, make_info(
+        source=source,
+        source_label=label,
+        ck_idx=ck_idx,
+        ck_t_ms=ck_t_ms,
+        warmup_steps=warmup_steps,
+        missing_bridge=0,
+        confidence=confidence,
+        confidence_label=confidence_label,
+        note=note,
+    )
 
 
 def check_replay_consistency(
@@ -427,34 +566,33 @@ def check_replay_consistency(
     checkpoints: Optional[List[MandomCheckpoint]] = None,
     initial_checkpoint: Optional[Dict[str, Any]] = None,
     use_checkpoint: bool = True,
+    scope: str = "select_in_log",
 ) -> Dict[str, Any]:
     """
-    回放一致性自检：在修改算法前，先用原始算法/参数对 [start_index, end_index) 做开环回放，
-    校验能否精确重现原始控制输出，避免“起点状态丢失”或“降采样失真”误导后续推演结论。
+    回放一致性自检：与正式影子回放/闭环推演完全共用 _prepare_controller_state()。
+
+    - scope="select_in_log"（默认）：在完整日志里选择起点 start_index，自动寻找 <= start_index
+      最近的 pre_step Checkpoint 并预热过渡帧，确保任意正常起点结果一致且与影子回放完全对齐！
+    - scope="truncated_log"：显式模拟日志已在 start_index 处被物理截断（不含更早过渡帧），
+      用于检测缺少快照或缺少过渡帧的真实风险。
     """
     n = len(frames)
     nominal_dt = 1.0 / max(1, sample_rate_hz)
     start_index = max(0, min(n - 1, int(start_index)))
     end_index = n if end_index is None else max(start_index + 1, min(n, int(end_index)))
 
-    # 仅截取用户请求的区间，避免偷看 start_index 之前的帧掩盖冷启动状态丢失！
-    slice_frames = frames[start_index:end_index]
-    slice_ckpts: Optional[List[MandomCheckpoint]] = None
-    if use_checkpoint and checkpoints:
-        t_start = slice_frames[0].timestamp_us
-        t_end = slice_frames[-1].timestamp_us
-        slice_ckpts = [c for c in checkpoints if t_start <= c.timestamp_us <= t_end]
-
     p_struct = make_param_struct(params)
+    # 关键修复：统一传入完整 frames 与 checkpoints，由 scope 明确控制是否允许回看过渡帧！
     state, state_info = _prepare_controller_state(
-        frames=slice_frames,
+        frames=frames,
         nominal_dt=nominal_dt,
         algo=algo,
         p_struct=p_struct,
-        target_index=0,
-        checkpoints=slice_ckpts,
+        target_index=start_index,
+        checkpoints=checkpoints,
         initial_checkpoint=initial_checkpoint,
         use_checkpoint=use_checkpoint,
+        scope=scope,
     )
 
     algo_in = MandomAlgoInput()
@@ -465,10 +603,11 @@ def check_replay_consistency(
     peak_ref = 0.0
     dts: List[float] = []
 
-    for k, f in enumerate(slice_frames):
-        prev_f = slice_frames[k - 1] if k > 0 else f
-        dt_k = _frame_dt(slice_frames, k, nominal_dt)
-        if k > 0:
+    for k in range(start_index, end_index):
+        f = frames[k]
+        prev_f = frames[k - 1] if (k > start_index or (scope == "select_in_log" and k > 0)) else f
+        dt_k = _frame_dt(frames, k, nominal_dt)
+        if k > start_index:
             dts.append(dt_k)
         algo_in.dt = dt_k
         algo_in.target = f.target
@@ -495,7 +634,7 @@ def check_replay_consistency(
         if abs(f.cmd_out) > peak_ref:
             peak_ref = abs(f.cmd_out)
 
-    cnt = max(1, len(slice_frames))
+    cnt = max(1, end_index - start_index)
     cmd_rmse = math.sqrt(cmd_sq / cnt)
     p_rmse = math.sqrt(p_sq / cnt)
     i_rmse = math.sqrt(i_sq / cnt)
@@ -509,8 +648,10 @@ def check_replay_consistency(
 
     # 根因诊断
     reasons: List[str] = []
-    if state_info["source"] == "cold_warmup" and start_index > 0:
-        reasons.append("起点缺少 Checkpoint 控制器状态快照（正在从 0 冷启动）")
+    if state_info["source"] == "missing_bridge_frames":
+        reasons.append(f"日志已截断，虽存在更早快照但缺少 {state_info['missing_bridge_frames']} 个过渡帧")
+    elif state_info["source"] == "cold_warmup_truncated":
+        reasons.append("日志已截断且起点缺少 pre_step Checkpoint 快照（只能冷启动）")
     if dt_mismatch:
         reasons.append(f"检测到帧间隔与标称周期不匹配（均值 {mean_dt * 1000:.2f}ms vs 标称 {nominal_dt * 1000:.2f}ms，可能发生降采样或丢帧）")
     if i_rmse > 1.0 and i_rmse >= max(p_rmse, d_rmse) * 0.5:
@@ -531,10 +672,7 @@ def check_replay_consistency(
         verdict = f"回放一致性未通过（RMSE={cmd_rmse:.2f}，最大误差={cmd_max:.2f}），当前推演对比不可信！"
 
     if not reasons:
-        if state_info["source"] in ("checkpoint", "explicit_checkpoint"):
-            reasons.append("已通过 Checkpoint 精确恢复控制器内部状态")
-        elif start_index == 0:
-            reasons.append("从录制第 0 帧完整起算，控制器初始状态一致")
+        reasons.append(state_info["note"])
 
     return {
         "level": level,
@@ -542,8 +680,8 @@ def check_replay_consistency(
         "diagnosis": "；".join(reasons),
         "start_index": start_index,
         "end_index": end_index,
-        "start_t_ms": round(slice_frames[0].timestamp_us / 1000.0, 2),
-        "end_t_ms": round(slice_frames[-1].timestamp_us / 1000.0, 2),
+        "start_t_ms": round(frames[start_index].timestamp_us / 1000.0, 2),
+        "end_t_ms": round(frames[end_index - 1].timestamp_us / 1000.0, 2),
         "cmd_rmse": round(cmd_rmse, 4),
         "cmd_max_err": round(cmd_max, 4),
         "p_rmse": round(p_rmse, 4),
@@ -569,8 +707,9 @@ def simulate_counterfactual(
     checkpoints: Optional[List[MandomCheckpoint]] = None,
     initial_checkpoint: Optional[Dict[str, Any]] = None,
     use_checkpoint: bool = True,
+    scope: str = "select_in_log",
 ) -> Dict[str, Any]:
-    """执行开环影子重演（shadow）或局部闭环平行宇宙推演（closed_loop），优先从 Checkpoint 恢复状态。"""
+    """执行开环影子重演（shadow）或局部闭环平行宇宙推演（closed_loop），与自检共用同一套状态恢复逻辑。"""
     n = len(frames)
     dt = 1.0 / max(1, sample_rate_hz)
     fork_index = max(0, min(n - 2, int(fork_index)))
@@ -594,7 +733,7 @@ def simulate_counterfactual(
     sim_buf_j: List[float] = [f.ref_buffer_energy for f in frames]
     sim_p24v: List[int] = [f.power_24v_mask for f in frames]
 
-    # 优先利用 Checkpoint 快照精确恢复分叉点前的控制器状态（避免冷启动丢失积分/滤波/斜坡历史）
+    # 与 check_replay_consistency() 完全统一的状态初始化调用
     state, state_info = _prepare_controller_state(
         frames=frames,
         nominal_dt=dt,
@@ -604,6 +743,7 @@ def simulate_counterfactual(
         checkpoints=checkpoints,
         initial_checkpoint=initial_checkpoint,
         use_checkpoint=use_checkpoint,
+        scope=scope,
     )
 
     # 分叉点初始物理状态
@@ -750,8 +890,12 @@ def sweep_parameters(
     fork_index: int,
     kp_values: List[float],
     kd_values: List[float],
+    checkpoints: Optional[List[MandomCheckpoint]] = None,
+    initial_checkpoint: Optional[Dict[str, Any]] = None,
+    use_checkpoint: bool = True,
+    scope: str = "select_in_log",
 ) -> List[Dict[str, Any]]:
-    """批量参数网格扫描：离线快速评估多组 PID/MIT 参数在真实翻车切片中的表现。"""
+    """批量参数网格扫描：与自检、影子回放、闭环推演统一使用相同的 Checkpoint 状态恢复逻辑。"""
     dt = 1.0 / max(1, sample_rate_hz)
     plant = identify_plant(frames, dt, robot_type, fork_index)
     results: List[Dict[str, Any]] = []
@@ -770,6 +914,10 @@ def sweep_parameters(
                 fork_index=fork_index,
                 mode="closed_loop",
                 plant_cache=plant,
+                checkpoints=checkpoints,
+                initial_checkpoint=initial_checkpoint,
+                use_checkpoint=use_checkpoint,
+                scope=scope,
             )
             m = res["metrics"]
             # 综合代价分（越低越好）

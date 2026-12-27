@@ -260,12 +260,16 @@
               </button>
 
               <div class="ckpt-row">
-                <label class="ckpt-toggle" title="启用后会优先从分叉点/起点之前的最近 MCKP 控制器状态快照恢复内部积分/滤波/斜坡状态">
+                <label class="ckpt-toggle" title="启用后会优先从起点之前的最近 pre_step MCKP 状态快照恢复并预热过渡帧">
                   <input type="checkbox" id="chk-use-checkpoint" checked />
                   <span id="ckpt-label">状态快照 Checkpoint</span>
                 </label>
+                <select id="sel-replay-scope" class="mini-select" title="区分完整日志内选起点 vs 物理截断文件">
+                  <option value="select_in_log" selected>完整日志选起点</option>
+                  <option value="truncated_log">模拟截断日志</option>
+                </select>
                 <button id="btn-verify-replay" class="btn btn-xs btn-secondary" title="在修改代码前，用原始算法回放验证能否重现原始控制输出">
-                  🔍 一致性自检
+                  🔍 自检
                 </button>
               </div>
 

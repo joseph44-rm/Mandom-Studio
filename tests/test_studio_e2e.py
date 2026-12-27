@@ -163,28 +163,32 @@ def test_http_api() -> None:
     sw_resp = json.loads(raw.decode("utf-8"))
     assert st == 200 and sw_resp["ok"] and len(sw_resp["ranking"]) > 0
 
-    # 回放一致性自检接口验证（带 Checkpoint 通过 vs 不带 Checkpoint 中段截取告警）
+    # 回放一致性自检接口验证（完整日志内任意非快照对齐起点通过 vs 模拟截断日志无快照告警）
     st, raw = _dispatch_http("POST", "/api/verify_replay", {
         "sample_id": "gimbal_crash",
-        "start_index": 2000,
+        "start_index": 2025,
         "end_index": 3500,
         "params": SAMPLE_METADATA["gimbal_crash"]["buggy_params"],
         "code": get_sample_code("gimbal_crash"),
         "use_checkpoint": True,
+        "scope": "select_in_log",
     })
     vr_ok = json.loads(raw.decode("utf-8"))
     assert st == 200 and vr_ok["ok"] and vr_ok["report"]["level"] == "pass"
+    assert vr_ok["report"]["state_info"]["warmup_steps"] == 25
 
     st, raw = _dispatch_http("POST", "/api/verify_replay", {
         "sample_id": "gimbal_crash",
-        "start_index": 2000,
+        "start_index": 2025,
         "end_index": 3500,
         "params": SAMPLE_METADATA["gimbal_crash"]["buggy_params"],
         "code": get_sample_code("gimbal_crash"),
-        "use_checkpoint": False,
+        "use_checkpoint": True,
+        "scope": "truncated_log",
     })
     vr_fail = json.loads(raw.decode("utf-8"))
     assert st == 200 and vr_fail["ok"] and vr_fail["report"]["level"] == "fail"
+    assert vr_fail["report"]["state_info"]["source"] == "missing_bridge_frames"
 
     # 验证语法错误 C 代码返回清晰中文报错
     st, raw = _dispatch_http("POST", "/api/simulate", {

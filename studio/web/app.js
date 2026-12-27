@@ -630,6 +630,7 @@
           params: state.params,
           code,
           use_checkpoint: $("chk-use-checkpoint").checked,
+          scope: $("sel-replay-scope").value,
         }),
       });
       const data = await res.json();
@@ -675,6 +676,7 @@
           params: state.params,
           code: $("code-editor").value,
           use_checkpoint: $("chk-use-checkpoint").checked,
+          scope: $("sel-replay-scope").value,
         }),
       });
       const data = await res.json();
@@ -684,31 +686,35 @@
         return;
       }
       const r = data.report;
+      const si = r.state_info;
       const cls = r.level === "pass" ? "good" : (r.level === "warn" ? "caution" : "warn");
       const icon = r.level === "pass" ? "✅" : (r.level === "warn" ? "⚠️" : "❌");
+      const ckText = si.checkpoint_t_ms !== null ? `${(si.checkpoint_t_ms / 1000).toFixed(3)}s` : "无";
       card.className = `verdict-card ${cls}`;
       card.innerHTML = `
         <div class="verdict-text">
           <strong>${icon} ${r.verdict}</strong><br />
-          <span>区间 ${(r.start_t_ms / 1000).toFixed(2)}s~${(r.end_t_ms / 1000).toFixed(2)}s · ${r.state_info.source_label}</span><br />
-          <span style="opacity:0.88">P=${r.p_rmse} / I=${r.i_rmse} / D=${r.d_rmse} · 诊断: ${r.diagnosis}</span>
+          <span>场景: ${si.scope_label} · 可信度: <strong>${si.recovery_confidence_label}</strong></span><br />
+          <span>来源: ${si.source_label} · 快照: ${ckText} · 预热: ${si.warmup_steps}帧</span><br />
+          <span>语义: ${si.checkpoint_semantics_label} · P=${r.p_rmse} / I=${r.i_rmse} / D=${r.d_rmse}</span><br />
+          <span style="opacity:0.88">诊断: ${r.diagnosis}</span>
         </div>`;
     } catch (e) {
       card.className = "verdict-card warn";
       card.innerHTML = `<div class="verdict-text">请求失败：${e.message}</div>`;
     } finally {
       btn.disabled = false;
-      btn.textContent = "🔍 一致性自检";
+      btn.textContent = "🔍 自检";
     }
   }
 
   function renderMetrics(res) {
     const m = res.metrics;
     const p = res.plant;
-    const si = res.state_info || { source_label: "未知" };
+    const si = res.state_info || { source_label: "未知", warmup_steps: 0, recovery_confidence_label: "--", checkpoint_semantics: "pre_step" };
     const vc = $("verdict-card");
     vc.className = "verdict-card " + (m.improved ? "good" : (m.sim_cutoffs > 0 ? "warn" : ""));
-    vc.innerHTML = `<div class="verdict-text"><strong>${m.improved ? "✅" : "ℹ️"} ${m.verdict}</strong><br /><span style="opacity:0.8">辨识: ${p.label} (R²=${p.r2}) · ${si.source_label}</span></div>`;
+    vc.innerHTML = `<div class="verdict-text"><strong>${m.improved ? "✅" : "ℹ️"} ${m.verdict}</strong><br /><span style="opacity:0.85">辨识: ${p.label} (R²=${p.r2}) · ${si.source_label}</span><br /><span style="opacity:0.75">可信度: ${si.recovery_confidence_label} · 预热 ${si.warmup_steps} 帧 · 语义 ${si.checkpoint_semantics}</span></div>`;
 
     const rtype = state.header.robot_type;
     const items = [];
@@ -744,6 +750,8 @@
         fork_index: state.forkIdx,
         params: state.params,
         code: $("code-editor").value,
+        use_checkpoint: $("chk-use-checkpoint").checked,
+        scope: $("sel-replay-scope").value,
       }),
     });
     const data = await res.json();

@@ -426,6 +426,7 @@ class MandomHandler(BaseHTTPRequestHandler):
                 mode = str(body.get("mode", "closed_loop"))
                 use_checkpoint = bool(body.get("use_checkpoint", True))
                 initial_checkpoint = body.get("initial_checkpoint")
+                scope = str(body.get("scope", "select_in_log"))
                 if mode not in ("shadow", "closed_loop"):
                     mode = "closed_loop"
 
@@ -441,6 +442,7 @@ class MandomHandler(BaseHTTPRequestHandler):
                     checkpoints=hdr.checkpoints,
                     initial_checkpoint=initial_checkpoint,
                     use_checkpoint=use_checkpoint,
+                    scope=scope,
                 )
                 self._send_json(200, {"ok": True, "result": result})
                 return
@@ -455,6 +457,7 @@ class MandomHandler(BaseHTTPRequestHandler):
                 end_index = int(end_index_raw) if end_index_raw is not None else None
                 use_checkpoint = bool(body.get("use_checkpoint", True))
                 initial_checkpoint = body.get("initial_checkpoint")
+                scope = str(body.get("scope", "select_in_log"))
 
                 algo = compile_c_algo(source_code)
                 report = check_replay_consistency(
@@ -468,6 +471,7 @@ class MandomHandler(BaseHTTPRequestHandler):
                     checkpoints=hdr.checkpoints,
                     initial_checkpoint=initial_checkpoint,
                     use_checkpoint=use_checkpoint,
+                    scope=scope,
                 )
                 self._send_json(200, {"ok": True, "report": report})
                 return
@@ -478,6 +482,9 @@ class MandomHandler(BaseHTTPRequestHandler):
                 source_code = str(body.get("code") or default_code)
                 params = body.get("params") or meta["fixed_params"]
                 fork_index = int(body.get("fork_index", meta["recommended_fork"]))
+                use_checkpoint = bool(body.get("use_checkpoint", True))
+                initial_checkpoint = body.get("initial_checkpoint")
+                scope = str(body.get("scope", "select_in_log"))
                 ranges = meta["sweep_ranges"]
                 kp_vals = body.get("kp_values") or ranges["kp"]
                 kd_vals = body.get("kd_values") or ranges["kd"]
@@ -492,6 +499,10 @@ class MandomHandler(BaseHTTPRequestHandler):
                     fork_index=fork_index,
                     kp_values=[float(x) for x in kp_vals],
                     kd_values=[float(x) for x in kd_vals],
+                    checkpoints=hdr.checkpoints,
+                    initial_checkpoint=initial_checkpoint,
+                    use_checkpoint=use_checkpoint,
+                    scope=scope,
                 )
                 self._send_json(200, {"ok": True, "ranking": ranking})
                 return

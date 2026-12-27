@@ -1,7 +1,8 @@
-"""复现并验证 Checkpoint 控制器状态快照与回放一致性自检（覆盖用户实测的 5 种截取场景）。"""
+"""验证统一状态恢复逻辑：50 个连续起点全量通过、与影子回放完全对齐、区分完整日志与截断日志。"""
 
 from __future__ import annotations
 
+import math
 import sys
 from pathlib import Path
 
@@ -11,7 +12,7 @@ sys.path.insert(0, str(ROOT_DIR / "studio"))
 from blackbox_codec import load_mandom_file
 from compiler_sandbox import compile_c_algo
 from demo_generator import SAMPLE_METADATA, SAMPLES_DIR, ensure_all_samples, get_sample_code
-from sim_engine import check_replay_consistency
+from sim_engine import check_replay_consistency, simulate_counterfactual, sweep_parameters
 
 
 def main() -> None:
@@ -22,49 +23,101 @@ def main() -> None:
     params = meta["buggy_params"]
     ckpts = hdr.checkpoints or []
 
-    assert len(ckpts) >= 50, f"预期内置样本包含周期性 Checkpoint 快照，实际={len(ckpts)}"
-    print(f"[INFO] 载入云台故障样本: {len(frms)} 帧, 内嵌 MCKP 状态快照 {len(ckpts)} 条")
+    assert len(ckpts) >= 50, f"预期内嵌周期性 Checkpoint 快照，实际={len(ckpts)}"
+    print(f"[INFO] 载入云台故障样本: {len(frms)} 帧, 内嵌 MCKP pre_step 快照 {len(ckpts)} 条")
 
-    # 1. 从第 0 秒开始回放（冷启动，完整历史）
-    r0 = check_replay_consistency(frms, hdr.sample_rate_hz, hdr.robot_type, algo, params,
-                                  start_index=0, end_index=3500, checkpoints=ckpts, use_checkpoint=False)
-    print(f"  [0.0s 冷启动]     level={r0['level']} rmse={r0['cmd_rmse']:.4f} max={r0['cmd_max_err']:.4f}")
-    assert r0["level"] == "pass" and r0["cmd_rmse"] < 0.05
+    # 1. 核心验收：2.000s ~ 2.049s 共 50 个连续起点，全部必须通过一致性自检且与影子回放一致！
+    pass_count = 0
+    max_rmse_seen = 0.0
+    for start_idx in range(2000, 2050):
+        r = check_replay_consistency(
+            frms, hdr.sample_rate_hz, hdr.robot_type, algo, params,
+            start_index=start_idx, end_index=3500,
+            checkpoints=ckpts, use_checkpoint=True, scope="select_in_log",
+        )
+        sh = simulate_counterfactual(
+            frms, hdr.sample_rate_hz, hdr.robot_type, algo, params,
+            fork_index=start_idx, mode="shadow",
+            checkpoints=ckpts, use_checkpoint=True, scope="select_in_log",
+        )
+        # 计算影子回放区间 RMSE 与自检 RMSE 对比，确保两套路径绝对一致
+        sq = sum((sh["series"]["cmd_out"][k] - frms[k].cmd_out) ** 2 for k in range(start_idx, 3500))
+        shadow_rmse = math.sqrt(sq / (3500 - start_idx))
 
-    # 2. 从第 1.5 秒截取（关闭 Checkpoint -> 复现积分/历史丢失导致的误差）
-    r15_no_ck = check_replay_consistency(frms, hdr.sample_rate_hz, hdr.robot_type, algo, params,
-                                         start_index=1500, end_index=3500, checkpoints=ckpts, use_checkpoint=False)
-    print(f"  [1.5s 无快照]     level={r15_no_ck['level']} rmse={r15_no_ck['cmd_rmse']:.4f} max={r15_no_ck['cmd_max_err']:.4f} I_rmse={r15_no_ck['i_rmse']:.2f}")
-    assert r15_no_ck["level"] == "warn" and r15_no_ck["cmd_rmse"] > 10.0
+        assert r["level"] == "pass", f"起点 {start_idx} 未通过: {r}"
+        assert r["cmd_rmse"] < 0.01, f"起点 {start_idx} RMSE 过大: {r['cmd_rmse']}"
+        assert abs(r["cmd_rmse"] - shadow_rmse) < 0.01, f"自检与影子回放不一致: {r['cmd_rmse']} vs {shadow_rmse}"
+        assert r["state_info"]["checkpoint_semantics"] == "pre_step"
+        assert r["state_info"]["recovery_confidence"] == "high"
+        assert r["state_info"]["warmup_steps"] == (start_idx - 2000)
+        assert r["state_info"]["checkpoint_t_ms"] == 2000.0
+        pass_count += 1
+        max_rmse_seen = max(max_rmse_seen, r["cmd_rmse"])
 
-    # 3. 从第 2.0 秒截取（关闭 Checkpoint -> 复现巨大输出失真）
-    r20_no_ck = check_replay_consistency(frms, hdr.sample_rate_hz, hdr.robot_type, algo, params,
-                                         start_index=2000, end_index=3500, checkpoints=ckpts, use_checkpoint=False)
-    print(f"  [2.0s 无快照]     level={r20_no_ck['level']} rmse={r20_no_ck['cmd_rmse']:.4f} max={r20_no_ck['cmd_max_err']:.4f} I_rmse={r20_no_ck['i_rmse']:.2f}")
-    assert r20_no_ck["level"] == "fail" and r20_no_ck["cmd_rmse"] > 300.0
+    print(f"[PASS] 连续 50 个起点 (2.000s~2.049s): {pass_count}/50 全部通过！最大 RMSE={max_rmse_seen:.4f}，且与影子回放严格一致")
 
-    # 4. 从第 2.0 秒截取（开启 Checkpoint -> 精确恢复，RMSE 回到 ~0.002 级别！）
-    r20_with_ck = check_replay_consistency(frms, hdr.sample_rate_hz, hdr.robot_type, algo, params,
-                                           start_index=2000, end_index=3500, checkpoints=ckpts, use_checkpoint=True)
-    print(f"  [2.0s 恢复快照]   level={r20_with_ck['level']} rmse={r20_with_ck['cmd_rmse']:.4f} max={r20_with_ck['cmd_max_err']:.4f} src={r20_with_ck['state_info']['source']}")
-    assert r20_with_ck["level"] == "pass" and r20_with_ck["cmd_rmse"] < 0.05
-    assert r20_with_ck["state_info"]["source"] == "checkpoint"
+    # 抽样打印用户列出的 5 个典型起点
+    for idx in (2000, 2001, 2025, 2049, 2050):
+        r = check_replay_consistency(
+            frms, hdr.sample_rate_hz, hdr.robot_type, algo, params,
+            start_index=idx, end_index=3500,
+            checkpoints=ckpts, use_checkpoint=True, scope="select_in_log",
+        )
+        si = r["state_info"]
+        print(f"  [{idx/1000:.3f}s] level={r['level']} rmse={r['cmd_rmse']:.4f} src={si['source']} ckpt={si['checkpoint_t_ms']/1000:.3f}s warmup={si['warmup_steps']}帧 conf={si['recovery_confidence']}")
 
-    # 5. 从第 1.5 秒截取（开启 Checkpoint -> 同样精确恢复！）
-    r15_with_ck = check_replay_consistency(frms, hdr.sample_rate_hz, hdr.robot_type, algo, params,
-                                           start_index=1500, end_index=3500, checkpoints=ckpts, use_checkpoint=True)
-    print(f"  [1.5s 恢复快照]   level={r15_with_ck['level']} rmse={r15_with_ck['cmd_rmse']:.4f} max={r15_with_ck['cmd_max_err']:.4f}")
-    assert r15_with_ck["level"] == "pass" and r15_with_ck["cmd_rmse"] < 0.05
+    # 2. 截断日志场景区分（truncated_log）
+    # 2a. 截断点恰有 pre_step 快照 (2.000s) -> 精确恢复通过
+    rt_exact = check_replay_consistency(
+        frms, hdr.sample_rate_hz, hdr.robot_type, algo, params,
+        start_index=2000, end_index=3500,
+        checkpoints=ckpts, use_checkpoint=True, scope="truncated_log",
+    )
+    assert rt_exact["level"] == "pass" and rt_exact["state_info"]["source"] == "checkpoint_exact"
+    print(f"  [截断 2.000s 有快照]     level={rt_exact['level']} rmse={rt_exact['cmd_rmse']:.4f} src={rt_exact['state_info']['source']}")
 
-    # 6. 从第 0 秒降采样至 250Hz（真实时间戳间隔 4ms vs 标称 1ms）-> 正确检测 dt 不匹配并告警！
+    # 2b. 截断点在 2.025s，虽有 2.000s 快照但缺少 25 个过渡帧 -> 明确提示 missing_bridge_frames
+    rt_bridge = check_replay_consistency(
+        frms, hdr.sample_rate_hz, hdr.robot_type, algo, params,
+        start_index=2025, end_index=3500,
+        checkpoints=ckpts, use_checkpoint=True, scope="truncated_log",
+    )
+    assert rt_bridge["level"] == "fail"
+    assert rt_bridge["state_info"]["source"] == "missing_bridge_frames"
+    assert rt_bridge["state_info"]["missing_bridge_frames"] == 25
+    assert rt_bridge["state_info"]["recovery_confidence"] == "low"
+    print(f"  [截断 2.025s 缺过渡帧]   level={rt_bridge['level']} rmse={rt_bridge['cmd_rmse']:.2f} missing={rt_bridge['state_info']['missing_bridge_frames']}帧 diag={rt_bridge['diagnosis']}")
+
+    # 2c. 截断点无任何可用快照 -> 明确提示 cold_warmup_truncated
+    rt_none = check_replay_consistency(
+        frms, hdr.sample_rate_hz, hdr.robot_type, algo, params,
+        start_index=2025, end_index=3500,
+        checkpoints=[], use_checkpoint=True, scope="truncated_log",
+    )
+    assert rt_none["level"] == "fail"
+    assert rt_none["state_info"]["source"] == "cold_warmup_truncated"
+    assert rt_none["state_info"]["recovery_confidence"] == "low"
+    print(f"  [截断 2.025s 完全无快照] level={rt_none['level']} rmse={rt_none['cmd_rmse']:.2f} src={rt_none['state_info']['source']}")
+
+    # 3. 降采样 250Hz 检测
     down_frms = frms[::4]
-    r_250 = check_replay_consistency(down_frms, hdr.sample_rate_hz, hdr.robot_type, algo, params,
-                                     start_index=0, end_index=len(down_frms), checkpoints=None, use_checkpoint=False)
-    print(f"  [0.0s 降采样250Hz] level={r_250['level']} dt_mismatch={r_250['dt_mismatch']} rmse={r_250['cmd_rmse']:.4f} diag={r_250['diagnosis']}")
-    assert r_250["dt_mismatch"] is True
-    assert r_250["level"] in ("warn", "fail")
+    r_250 = check_replay_consistency(
+        down_frms, hdr.sample_rate_hz, hdr.robot_type, algo, params,
+        start_index=0, end_index=len(down_frms),
+        checkpoints=None, use_checkpoint=False, scope="select_in_log",
+    )
+    assert r_250["dt_mismatch"] is True and r_250["level"] == "fail"
+    print(f"  [0.000s 降采样 250Hz]    level={r_250['level']} dt_mismatch={r_250['dt_mismatch']} rmse={r_250['cmd_rmse']:.2f}")
 
-    print("=== Checkpoint 状态快照与回放一致性自检全部通过 ===")
+    # 4. 确认参数扫描接口支持并转发同一套 Checkpoint 参数
+    ranking = sweep_parameters(
+        frms, hdr.sample_rate_hz, hdr.robot_type, algo,
+        meta["fixed_params"], 2025, [420.0, 520.0], [12.0, 20.0],
+        checkpoints=ckpts, use_checkpoint=True, scope="select_in_log",
+    )
+    assert len(ranking) == 4
+    print("[PASS] 参数扫描 sweep_parameters() 统一状态恢复接口校验通过")
+    print("=== 全部统一状态恢复与一致性自检测试通过 ===")
 
 
 if __name__ == "__main__":
