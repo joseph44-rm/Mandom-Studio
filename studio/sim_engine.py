@@ -41,6 +41,115 @@ def _actual_actuator_cmd(f: MandomFrame) -> float:
     return f.cmd_out
 
 
+UINT32_MOD = 1 << 32
+
+# 按车型/执行器量纲定义默认回放一致性容差（杜绝用 DJI 16384 电流阈值误判 DM4310 力矩！）
+CONSISTENCY_PROFILES: Dict[int, Dict[str, float]] = {
+    0: {"full_scale": 100.0,   "abs_rmse": 0.2,  "abs_max": 0.8,  "rel_pct": 0.5, "sustained_err": 0.3,  "sustained_frames": 10},
+    1: {"full_scale": 16384.0, "abs_rmse": 0.5,  "abs_max": 2.0,  "rel_pct": 0.5, "sustained_err": 10.0, "sustained_frames": 10},
+    2: {"full_scale": 15000.0, "abs_rmse": 0.5,  "abs_max": 2.0,  "rel_pct": 0.5, "sustained_err": 10.0, "sustained_frames": 10},
+    3: {"full_scale": 24.0,    "abs_rmse": 0.05, "abs_max": 0.15, "rel_pct": 0.5, "sustained_err": 0.1,  "sustained_frames": 10},
+}
+
+
+def analyze_timestamps(
+    frames: List[MandomFrame],
+    nominal_dt: float,
+    start_index: int = 0,
+    end_index: Optional[int] = None,
+) -> Dict[str, Any]:
+    """
+    展开 uint32 微秒时间戳回绕并全面检测周期异常：
+    - 重复时间戳 (delta == 0)
+    - 倒退时间戳 (非回绕的负跳变)
+    - >200ms 大断层 (gap_count，严禁静默替换为正常 dt)
+    - 降采样 / 周期抖动 / 丢帧估算
+    """
+    n = len(frames)
+    if n == 0:
+        return {
+            "unwrapped_us": [],
+            "dts": [],
+            "mean_dt_ms": nominal_dt * 1000.0,
+            "max_dt_ms": nominal_dt * 1000.0,
+            "jitter_ms": 0.0,
+            "gap_count": 0,
+            "duplicate_count": 0,
+            "backward_count": 0,
+            "wrap_count": 0,
+            "est_dropped_frames": 0,
+            "dt_mismatch": False,
+            "issues": ["空日志（0 帧）"],
+        }
+
+    end_index = n if end_index is None else max(start_index + 1, min(n, end_index))
+    unwrapped: List[int] = [int(frames[0].timestamp_us)]
+    wrap_count = 0
+    backward_count = 0
+    duplicate_count = 0
+    gap_count = 0
+    est_dropped = 0
+    wrap_offset = 0
+    dts_all: List[float] = [nominal_dt]
+
+    for i in range(1, n):
+        raw_prev = int(frames[i - 1].timestamp_us)
+        raw_cur = int(frames[i].timestamp_us)
+        diff = raw_cur - raw_prev
+        if diff < -(UINT32_MOD // 2):
+            # 识别为 uint32 微秒计数器自然溢出回绕（约 71.5 分钟一次）
+            wrap_offset += UINT32_MOD
+            wrap_count += 1
+            diff += UINT32_MOD
+        elif diff < 0:
+            backward_count += 1
+        elif diff == 0:
+            duplicate_count += 1
+
+        unwrapped.append(raw_cur + wrap_offset)
+        if diff > 0:
+            dt_s = diff / 1_000_000.0
+            if dt_s > 0.2:
+                gap_count += 1
+            if dt_s > nominal_dt * 1.5:
+                est_dropped += max(0, int(round(dt_s / max(1e-6, nominal_dt))) - 1)
+            dts_all.append(dt_s)
+        else:
+            dts_all.append(0.0)
+
+    slice_dts = [d for d in dts_all[start_index + 1:end_index] if d > 0.0]
+    mean_dt = (sum(slice_dts) / len(slice_dts)) if slice_dts else nominal_dt
+    max_dt = max(slice_dts) if slice_dts else nominal_dt
+    var = (sum((d - mean_dt) ** 2 for d in slice_dts) / len(slice_dts)) if slice_dts else 0.0
+    jitter = math.sqrt(var)
+    dt_mismatch = (mean_dt > nominal_dt * 1.15) or (mean_dt < nominal_dt * 0.85) or (max_dt > nominal_dt * 1.5)
+
+    issues: List[str] = []
+    if gap_count > 0:
+        issues.append(f"检测到 {gap_count} 处 >200ms 时间断层（最大 {max_dt * 1000:.1f}ms）")
+    if backward_count > 0:
+        issues.append(f"检测到 {backward_count} 处时间戳倒退")
+    if duplicate_count > 0:
+        issues.append(f"检测到 {duplicate_count} 处重复时间戳")
+    if dt_mismatch and gap_count == 0:
+        issues.append(f"检测到帧间隔与标称控制周期不匹配（均值 {mean_dt * 1000:.2f}ms vs 标称 {nominal_dt * 1000:.2f}ms，可能发生降采样或丢帧）")
+
+    return {
+        "unwrapped_us": unwrapped,
+        "dts": dts_all,
+        "mean_dt_ms": round(mean_dt * 1000.0, 3),
+        "max_dt_ms": round(max_dt * 1000.0, 3),
+        "jitter_ms": round(jitter * 1000.0, 3),
+        "gap_count": gap_count,
+        "duplicate_count": duplicate_count,
+        "backward_count": backward_count,
+        "wrap_count": wrap_count,
+        "est_dropped_frames": est_dropped,
+        "dt_mismatch": dt_mismatch,
+        "issues": issues,
+    }
+
+
 def identify_plant(
     frames: List[MandomFrame],
     dt: float,
@@ -48,16 +157,37 @@ def identify_plant(
     fork_index: int,
 ) -> Dict[str, Any]:
     """
-    利用故障前的历史帧做最小二乘系统辨识：
-      动力学形式: d(rate)/dt = a * cmd_out - b * rate - c
-      随后在全程反解外部真实扰动序列 dist[k] = alpha_real[k] - (a*u - b*rate - c)
+    利用故障前的历史帧做最小二乘系统辨识（使用真实展开时间戳 dt_k）。
+    即使数据不足，也始终返回结构完整的字典（包含 power_model 与 identifiable 字段），防止 KeyError。
     """
     n = len(frames)
-    if n < 20:
-        return {"a": 0.04, "b": 4.0, "c": 0.0, "dist": [0.0] * n, "r2": 0.0, "label": "数据过短，使用默认先验"}
+    default_pm = {"k_mech": 0.00032, "k_loss": 0.00000095, "p_idle": 10.0}
+    defaults = {
+        1: (0.085, 5.2, 0.0),    # 云台单轴 deg/s^2 per current
+        2: (0.00072, 1.35, 0.0), # 底盘 m/s^2 per current
+        3: (11.5, 2.2, 0.0),     # 关节 MIT rad/s^2 per N·m
+    }
+    def_a, def_b, def_c = defaults.get(robot_type, (0.08, 4.0, 0.0))
 
-    # 优先选取分叉点之前的有效激励帧（排除 24V 断电帧）
-    end_fit = max(30, min(fork_index + 1, n - 1))
+    if n < 30:
+        return {
+            "a": def_a,
+            "b": def_b,
+            "c": def_c,
+            "r2": 0.0,
+            "dist": [0.0] * n,
+            "power_model": dict(default_pm),
+            "label": f"数据过短（仅 {n} 帧 < 30 帧），不建议闭环辨识",
+            "identifiable": False,
+            "equiv_inertia": round(1.0 / def_a, 4),
+            "equiv_damping": round(def_b / def_a, 4),
+        }
+
+    ts_info = analyze_timestamps(frames, dt)
+    dts = ts_info["dts"]
+
+    # 优先选取分叉点之前的有效激励帧（排除 24V 断电帧与异常断层）
+    end_fit = max(25, min(fork_index + 1, n - 1))
     s_uu = s_uw = s_u1 = 0.0
     s_ww = s_w1 = s_11 = 0.0
     s_ua = s_wa = s_1a = 0.0
@@ -66,17 +196,20 @@ def identify_plant(
     for i in range(1, end_fit):
         f_prev = frames[i - 1]
         f_cur = frames[i]
+        dt_i = dts[i] if i < len(dts) else dt
+        if dt_i <= 1e-6 or dt_i > 0.2:
+            continue
         if f_prev.power_24v_mask == 0 or f_cur.power_24v_mask == 0:
             continue
         if robot_type == 2:
             # 一阶速度模型：d(measure)/dt = a * cmd_out - b * measure - c
-            alpha = (f_cur.measure - f_prev.measure) / dt
+            alpha = (f_cur.measure - f_prev.measure) / dt_i
             state_x = f_prev.measure
             if abs(alpha) > 80.0:
                 continue
         else:
             # 二阶旋转模型：d(rate)/dt = a * cmd_out - b * rate - c
-            alpha = (f_cur.rate - f_prev.rate) / dt
+            alpha = (f_cur.rate - f_prev.rate) / dt_i
             state_x = f_prev.rate
             if abs(alpha) > 25000.0:
                 continue
@@ -102,49 +235,44 @@ def identify_plant(
     ]
     sol = _solve_linear_3x3(A, [s_ua, s_wa, s_1a])
 
-    if sol is None or sol[0] <= 1e-6:
-        # 不同车型兜底先验
-        defaults = {
-            1: (0.085, 5.2, 0.0),   # 云台单轴 deg/s^2 per current
-            2: (0.00072, 1.35, 0.0),  # 底盘 m/s^2 per current
-            3: (11.5, 2.2, 0.0),    # 关节 MIT rad/s^2 per N·m
-        }
-        a, b, c = defaults.get(robot_type, (0.08, 4.0, 0.0))
-        label = "激励不足，启用 RM 标准先验模型"
+    if sol is None or sol[0] <= 1e-6 or len(samples) < 10:
+        a, b, c = def_a, def_b, def_c
+        label = "激励不足，启用 RM 标准先验模型（预测置信度较低）"
         r2 = 0.0
+        identifiable = False
     else:
         a = max(1e-5, sol[0])
         b = max(0.05, min(60.0, sol[1]))
         c = max(-500.0, min(500.0, sol[2]))
-        # 计算拟合优度 R^2
-        if samples:
-            mean_a = sum(x[2] for x in samples) / len(samples)
-            ss_tot = sum((x[2] - mean_a) ** 2 for x in samples) + 1e-9
-            ss_res = sum((x[2] - (a * x[0] - b * x[1] - c)) ** 2 for x in samples)
-            r2 = max(0.0, min(1.0, 1.0 - ss_res / ss_tot))
-        else:
-            r2 = 0.0
+        mean_a = sum(x[2] for x in samples) / len(samples)
+        ss_tot = sum((x[2] - mean_a) ** 2 for x in samples) + 1e-9
+        ss_res = sum((x[2] - (a * x[0] - b * x[1] - c)) ** 2 for x in samples)
+        r2 = max(0.0, min(1.0, 1.0 - ss_res / ss_tot))
         label = "最小二乘在线辨识成功"
+        identifiable = True
 
-    # 反解全程真实外部扰动加速度序列（保留真实的碰撞/颠簸/摩擦突变，使用实际执行器指令 actuator_cmd）
+    # 反解全程真实外部扰动加速度序列（使用真实展开 dt_i 与实际执行器指令 actuator_cmd）
     dist = [0.0] * n
     for i in range(n - 1):
+        dt_i = dts[i + 1] if (i + 1) < len(dts) else dt
+        if dt_i <= 1e-6 or dt_i > 0.2:
+            dist[i] = 0.0
+            continue
         u_act = _actual_actuator_cmd(frames[i])
         if robot_type == 2:
-            alpha_real = (frames[i + 1].measure - frames[i].measure) / dt
+            alpha_real = (frames[i + 1].measure - frames[i].measure) / dt_i
             alpha_pred = a * u_act - b * frames[i].measure - c
             max_dist = 80.0
         else:
-            alpha_real = (frames[i + 1].rate - frames[i].rate) / dt
+            alpha_real = (frames[i + 1].rate - frames[i].rate) / dt_i
             alpha_pred = a * u_act - b * frames[i].rate - c
             max_dist = 25000.0 if robot_type == 1 else 600.0
         d_val = alpha_real - alpha_pred
         dist[i] = max(-max_dist, min(max_dist, d_val))
 
     # 功率模型参数辨识（针对全向底盘 60J 缓冲能量工况）
-    power_model = {"k_mech": 0.00032, "k_loss": 0.00000095, "p_idle": 10.0}
+    power_model = dict(default_pm)
     if robot_type == 2:
-        # 使用真实历史功率反标定等效功率系数（使用实际执行器指令）
         est_pairs = []
         for i in range(1, end_fit):
             f = frames[i]
@@ -169,6 +297,7 @@ def identify_plant(
         "dist": dist,
         "power_model": power_model,
         "label": label,
+        "identifiable": identifiable,
         "equiv_inertia": round(1.0 / a, 4),
         "equiv_damping": round(b / a, 4),
     }
@@ -189,6 +318,8 @@ def _compute_metrics(
     dt: float,
     robot_type: int,
     mode: str,
+    dts: Optional[List[float]] = None,
+    max_out: float = 0.0,
 ) -> Dict[str, Any]:
     sl = slice(fork_index, len(frames))
     real_targets = [f.target for f in frames[sl]]
@@ -204,6 +335,9 @@ def _compute_metrics(
 
     peak_real_cmd = max((abs(x) for x in real_cmds), default=0.0)
     peak_sim_cmd = max((abs(x) for x in sim_c), default=0.0)
+    step_dts = [(dts[fork_index + i] if (dts and (fork_index + i) < len(dts) and dts[fork_index + i] > 0) else dt)
+                for i in range(len(real_targets))]
+    total_time = sum(step_dts)
 
     def calc_overshoot_and_settle(targets: List[float], meas: List[float]) -> Tuple[float, float]:
         if len(targets) < 5:
@@ -218,10 +352,16 @@ def _compute_metrics(
         max_overshoot = max(0.0, max((m - final_t) * direction for m in meas))
         overshoot_pct = (max_overshoot / span) * 100.0
         band = max(0.03 * span, 0.05 if robot_type == 3 else (0.15 if robot_type == 2 else 0.8))
-        settle_s = len(meas) * dt
+        cum_t = [0.0] * len(meas)
+        acc = 0.0
+        for i in range(len(meas)):
+            if i > 0:
+                acc += step_dts[i]
+            cum_t[i] = acc
+        settle_s = total_time
         for i in range(len(meas) - 1, -1, -1):
             if abs(meas[i] - targets[i]) > band:
-                settle_s = min(len(meas) * dt, (i + 1) * dt)
+                settle_s = min(total_time, cum_t[i])
                 break
         else:
             settle_s = 0.0
@@ -233,41 +373,97 @@ def _compute_metrics(
     real_rmse = math.sqrt(sum((a - b) ** 2 for a, b in zip(real_targets, real_meas)) / max(1, len(real_meas)))
     sim_rmse = math.sqrt(sum((a - b) ** 2 for a, b in zip(real_targets, sim_m)) / max(1, len(sim_m)))
 
+    # 综合控制指标：IAE / ISE / ITAE / 稳态误差 / 目标完成率 / 饱和时间 / 指令变化率
+    iae = ise = itae = 0.0
+    t_rel = 0.0
+    sat_s = 0.0
+    slew_max = 0.0
+    sat_limit = max_out if max_out > 0 else (16384.0 if robot_type == 1 else (15000.0 if robot_type == 2 else 24.0))
+    energy_proxy = 0.0
+    for i in range(len(real_targets)):
+        di = step_dts[i]
+        t_rel += di
+        err = real_targets[i] - sim_m[i]
+        ae = abs(err)
+        iae += ae * di
+        ise += (err * err) * di
+        itae += t_rel * ae * di
+        if abs(sim_c[i]) >= sat_limit * 0.98:
+            sat_s += di
+        if i > 0 and di > 1e-6:
+            slew_max = max(slew_max, abs(sim_c[i] - sim_c[i - 1]) / di)
+        energy_proxy += (sim_c[i] * sim_c[i]) * di
+
+    tail_n = max(1, len(sim_m) // 10)
+    steady_state_err = sum(abs(real_targets[-tail_n + i] - sim_m[-tail_n + i]) for i in range(tail_n)) / tail_n
+
+    # 控制目标完成率（防零增益控制器骗分！）
+    target_span = abs(real_targets[-1] - real_meas[0]) if real_targets else 0.0
+    actual_progress = abs(sim_m[-1] - sim_m[0]) if sim_m else 0.0
+    if target_span > 0.5:
+        completion_pct = max(0.0, min(100.0, (1.0 - steady_state_err / max(1e-6, target_span)) * 100.0))
+    else:
+        completion_pct = 100.0 if sim_rmse < max(0.1, real_rmse + 0.05) else 0.0
+
+    zero_gain_fault = (
+        mode == "closed_loop"
+        and peak_real_cmd > 1e-3
+        and peak_sim_cmd < 1e-3
+        and target_span > 0.05
+    )
+
     min_real_buf = min(real_bufs) if real_bufs else 60.0
     min_sim_buf = min(sim_b) if sim_b else 60.0
 
     verdict = "已生成推演对比"
+    verdict_kind = "neutral"
     improved = False
     if mode == "shadow":
         diff_pct = ((peak_real_cmd - peak_sim_cmd) / max(1e-6, peak_real_cmd)) * 100.0
-        if diff_pct > 8:
-            verdict = f"开环影子输出峰值下降 {diff_pct:.1f}%，指令更平滑"
-            improved = True
-        else:
-            verdict = "开环影子输出已叠加对比，请检查 P/I/D 与尖峰变化"
+        verdict = (
+            f"开环影子回放完成（指令峰值变化 {diff_pct:+.1f}%）。"
+            "提示：开环回放仅反映相同历史输入下的输出变化，不能直接证明闭环稳定性提升。"
+        )
+        verdict_kind = "shadow_only"
+        improved = False
+    elif zero_gain_fault:
+        verdict = "警告：控制器几乎无有效输出（全零增益/失效），未达成跟踪目标，判定为严重退化！"
+        verdict_kind = "fail"
+        improved = False
     elif robot_type == 2:
-        if sim_cutoffs == 0 and real_cutoffs > 0:
+        if sim_cutoffs == 0 and real_cutoffs > 0 and completion_pct >= 25.0:
             verdict = f"平行宇宙成功守住 60J 缓冲能量（最低 {min_sim_buf:.1f}J），避免了裁判系统断电！"
+            verdict_kind = "improved"
             improved = True
-        elif min_sim_buf > min_real_buf + 5.0:
+        elif min_sim_buf > min_real_buf + 5.0 and sim_rmse <= real_rmse * 1.1 and actual_progress > 0.2:
             verdict = f"缓冲能量最低点从 {min_real_buf:.1f}J 提升至 {min_sim_buf:.1f}J"
+            verdict_kind = "improved"
             improved = True
         else:
-            verdict = f"缓冲能量仍偏低（最低 {min_sim_buf:.1f}J），建议启用闭环缩放或调高警戒线"
+            verdict = f"缓冲能量或跟踪性能仍不理想（最低 {min_sim_buf:.1f}J，目标完成率 {completion_pct:.1f}%）"
+            verdict_kind = "warn"
     else:
-        if sim_os < real_os - 5.0 and sim_rmse < real_rmse:
+        if completion_pct < 35.0 and target_span > 1.0:
+            verdict = f"警告：目标完成率仅 {completion_pct:.1f}%（稳态误差 {steady_state_err:.2f}），当前参数未完成跟踪任务！"
+            verdict_kind = "fail"
+            improved = False
+        elif sim_os < real_os - 5.0 and sim_rmse < real_rmse:
             verdict = f"平行宇宙稳态显著改善！超调从 {real_os:.1f}% 降至 {sim_os:.1f}%，误差下降 {(1 - sim_rmse / max(1e-6, real_rmse)) * 100:.0f}%"
+            verdict_kind = "improved"
             improved = True
         elif sim_rmse < real_rmse * 0.85:
             verdict = f"跟踪误差 RMSE 从 {real_rmse:.2f} 降至 {sim_rmse:.2f}，响应更稳"
+            verdict_kind = "improved"
             improved = True
         elif sim_rmse > real_rmse * 1.15:
             verdict = f"警告：当前修改导致发散/误差放大（RMSE {real_rmse:.2f} → {sim_rmse:.2f}）"
+            verdict_kind = "warn"
         else:
             verdict = "与真实历史表现接近，可进一步微调参数或控制逻辑"
 
     return {
         "mode": mode,
+        "verdict_kind": verdict_kind,
         "improved": improved,
         "verdict": verdict,
         "peak_real_cmd": round(peak_real_cmd, 2),
@@ -278,6 +474,14 @@ def _compute_metrics(
         "sim_settle_ms": int(sim_settle_ms),
         "real_rmse": round(real_rmse, 3),
         "sim_rmse": round(sim_rmse, 3),
+        "iae": round(iae, 3),
+        "ise": round(ise, 3),
+        "itae": round(itae, 3),
+        "steady_state_err": round(steady_state_err, 3),
+        "tracking_completion_pct": round(completion_pct, 1),
+        "saturation_ms": int(round(sat_s * 1000.0)),
+        "cmd_slew_max": round(slew_max, 1),
+        "energy_proxy": round(energy_proxy, 2),
         "min_real_buf_j": round(min_real_buf, 2),
         "min_sim_buf_j": round(min_sim_buf, 2),
         "real_cutoffs": real_cutoffs,
@@ -285,8 +489,8 @@ def _compute_metrics(
     }
 
 
-def _apply_checkpoint(state: MandomAlgoState, ckpt: MandomCheckpoint | Dict[str, Any]) -> None:
-    """将 Checkpoint 快照恢复到 MandomAlgoState 结构体（精确复原积分/微分/斜坡/扩展槽）。"""
+def _apply_checkpoint(state: MandomAlgoState, ckpt: MandomCheckpoint | Dict[str, Any]) -> int:
+    """将 Checkpoint 快照恢复到 MandomAlgoState 结构体，并返回恢复的 state_mode。"""
     if isinstance(ckpt, dict):
         state.integral = float(ckpt.get("integral", 0.0))
         state.prev_err = float(ckpt.get("prev_err", 0.0))
@@ -295,6 +499,7 @@ def _apply_checkpoint(state: MandomAlgoState, ckpt: MandomCheckpoint | Dict[str,
         state.prev_d = float(ckpt.get("prev_d", 0.0))
         state.last_out = float(ckpt.get("last_out", 0.0))
         state.tick = int(ckpt.get("tick", 0))
+        state_mode = int(ckpt.get("state_mode", 0))
         um = ckpt.get("user_mem") or []
     else:
         state.integral = float(ckpt.integral)
@@ -304,9 +509,11 @@ def _apply_checkpoint(state: MandomAlgoState, ckpt: MandomCheckpoint | Dict[str,
         state.prev_d = float(ckpt.prev_d)
         state.last_out = float(ckpt.last_out)
         state.tick = int(ckpt.tick)
+        state_mode = int(ckpt.state_mode)
         um = ckpt.user_mem or []
     for i in range(8):
         state.user_mem[i] = float(um[i]) if i < len(um) else 0.0
+    return state_mode
 
 
 CHECKPOINT_SEMANTICS = "pre_step"
@@ -406,6 +613,7 @@ def _prepare_controller_state(
         confidence: str,
         confidence_label: str,
         note: str,
+        restored_mode: Optional[int] = None,
     ) -> Dict[str, Any]:
         return {
             "source": source,
@@ -416,6 +624,7 @@ def _prepare_controller_state(
             "checkpoint_semantics_label": CHECKPOINT_SEMANTICS_LABEL,
             "checkpoint_index": ck_idx,
             "checkpoint_t_ms": ck_t_ms,
+            "restored_state_mode": restored_mode,
             "warmup_steps": warmup_steps,
             "missing_bridge_frames": missing_bridge,
             "recovery_confidence": confidence,
@@ -425,7 +634,7 @@ def _prepare_controller_state(
 
     # 1. 显式传入的 initial_checkpoint 优先级最高
     if use_checkpoint and initial_checkpoint is not None:
-        _apply_checkpoint(state, initial_checkpoint)
+        rmode = _apply_checkpoint(state, initial_checkpoint)
         t_ms = round(target_ts / 1000.0, 2)
         return state, make_info(
             source="explicit_checkpoint",
@@ -436,7 +645,8 @@ def _prepare_controller_state(
             missing_bridge=0,
             confidence="high",
             confidence_label="高（精确恢复）",
-            note=f"已直接恢复起点 {t_ms:.3f}ms 处的显式 pre_step 状态快照（无需预热）。",
+            note=f"已直接恢复起点 {t_ms:.3f}ms 处的显式 pre_step 状态快照（state_mode={rmode}，无需预热）。",
+            restored_mode=rmode,
         )
 
     # 2. 处理“已截断日志”场景（禁止使用 target_index 之前的过渡帧）
@@ -458,7 +668,7 @@ def _prepare_controller_state(
                         earlier_ck = ck
 
         if exact_ck is not None:
-            _apply_checkpoint(state, exact_ck)
+            rmode = _apply_checkpoint(state, exact_ck)
             ck_ms = round(exact_ck.timestamp_us / 1000.0, 2)
             return state, make_info(
                 source="checkpoint_exact",
@@ -469,7 +679,8 @@ def _prepare_controller_state(
                 missing_bridge=0,
                 confidence="high",
                 confidence_label="高（精确恢复）",
-                note=f"截断起点恰有对应的 pre_step 快照（{ck_ms:.2f}ms），已精确恢复。",
+                note=f"截断起点恰有对应的 pre_step 快照（{ck_ms:.2f}ms，state_mode={rmode}），已精确恢复。",
+                restored_mode=rmode,
             )
 
         if earlier_ck is not None:
@@ -504,8 +715,9 @@ def _prepare_controller_state(
     if use_checkpoint:
         ck_idx, ck = _find_nearest_checkpoint(frames, target_index, checkpoints)
 
+    restored_mode: Optional[int] = None
     if ck_idx is not None and ck is not None:
-        _apply_checkpoint(state, ck)
+        restored_mode = _apply_checkpoint(state, ck)
         start_k = ck_idx
         ck_t_ms = round(ck.timestamp_us / 1000.0, 2)
         warmup_steps = max(0, target_index - start_k)
@@ -561,6 +773,7 @@ def _prepare_controller_state(
         confidence=confidence,
         confidence_label=confidence_label,
         note=note,
+        restored_mode=restored_mode,
     )
 
 
@@ -576,22 +789,27 @@ def check_replay_consistency(
     initial_checkpoint: Optional[Dict[str, Any]] = None,
     use_checkpoint: bool = True,
     scope: str = "select_in_log",
+    tolerances: Optional[Dict[str, float]] = None,
 ) -> Dict[str, Any]:
     """
     回放一致性自检：与正式影子回放/闭环推演完全共用 _prepare_controller_state()。
-
-    - scope="select_in_log"（默认）：在完整日志里选择起点 start_index，自动寻找 <= start_index
-      最近的 pre_step Checkpoint 并预热过渡帧，确保任意正常起点结果一致且与影子回放完全对齐！
-    - scope="truncated_log"：显式模拟日志已在 start_index 处被物理截断（不含更早过渡帧），
-      用于检测缺少快照或缺少过渡帧的真实风险。
+    采用分车型/分通道绝对 + 相对 + 满量程归一化阈值，并全面检测 >200ms 断层、倒退、重复与回绕。
     """
     n = len(frames)
+    if n == 0:
+        raise ValueError("空日志（0 帧），无法执行回放一致性自检")
     nominal_dt = 1.0 / max(1, sample_rate_hz)
     start_index = max(0, min(n - 1, int(start_index)))
     end_index = n if end_index is None else max(start_index + 1, min(n, int(end_index)))
 
+    prof = dict(CONSISTENCY_PROFILES.get(robot_type, CONSISTENCY_PROFILES[0]))
+    if tolerances:
+        prof.update({k: float(v) for k, v in tolerances.items() if k in prof})
+
+    ts_info = analyze_timestamps(frames, nominal_dt, start_index=start_index, end_index=end_index)
+    dts_all = ts_info["dts"]
+
     p_struct = make_param_struct(params)
-    # 关键修复：统一传入完整 frames 与 checkpoints，由 scope 明确控制是否允许回看过渡帧！
     state, state_info = _prepare_controller_state(
         frames=frames,
         nominal_dt=nominal_dt,
@@ -610,7 +828,8 @@ def check_replay_consistency(
     cmd_sq = p_sq = i_sq = d_sq = 0.0
     cmd_max = 0.0
     peak_ref = 0.0
-    dts: List[float] = []
+    sustained_cur = 0
+    sustained_max = 0
     clamped_frames = 0
     power_limited_frames = 0
     safety_cutoff_frames = 0
@@ -627,9 +846,7 @@ def check_replay_consistency(
             if abs(f.cmd_out - f.aux3) > 1e-2:
                 safety_cutoff_frames += 1
         prev_f = frames[k - 1] if (k > start_index or (scope == "select_in_log" and k > 0)) else f
-        dt_k = _frame_dt(frames, k, nominal_dt)
-        if k > start_index:
-            dts.append(dt_k)
+        dt_k = dts_all[k] if (k < len(dts_all) and dts_all[k] > 0.0) else nominal_dt
         algo_in.dt = dt_k
         algo_in.target = f.target
         algo_in.measure = f.measure
@@ -646,26 +863,29 @@ def check_replay_consistency(
         algo.step(algo_in, state, p_struct, algo_out)
 
         err_cmd = algo_out.cmd_out - f.cmd_out
+        abs_err = abs(err_cmd)
         cmd_sq += err_cmd * err_cmd
         p_sq += (algo_out.p_term - f.p_term) ** 2
         i_sq += (algo_out.i_term - f.i_term) ** 2
         d_sq += (algo_out.d_term - f.d_term) ** 2
-        if abs(err_cmd) > cmd_max:
-            cmd_max = abs(err_cmd)
+        if abs_err > cmd_max:
+            cmd_max = abs_err
         if abs(f.cmd_out) > peak_ref:
             peak_ref = abs(f.cmd_out)
+        if abs_err > prof["sustained_err"]:
+            sustained_cur += 1
+            sustained_max = max(sustained_max, sustained_cur)
+        else:
+            sustained_cur = 0
 
     cnt = max(1, end_index - start_index)
     cmd_rmse = math.sqrt(cmd_sq / cnt)
     p_rmse = math.sqrt(p_sq / cnt)
     i_rmse = math.sqrt(i_sq / cnt)
     d_rmse = math.sqrt(d_sq / cnt)
-    rel_pct = (cmd_rmse / max(1.0, peak_ref)) * 100.0 if peak_ref > 1e-6 else 0.0
-
-    # 检测采样间隔与名义控制周期是否一致（例如将 1kHz 日志降采样至 250Hz）
-    mean_dt = (sum(dts) / len(dts)) if dts else nominal_dt
-    max_dt = max(dts) if dts else nominal_dt
-    dt_mismatch = (mean_dt > nominal_dt * 1.15) or (max_dt > nominal_dt * 1.5)
+    rel_pct = (cmd_rmse / max(1e-6, peak_ref)) * 100.0 if peak_ref > 1e-6 else 0.0
+    full_scale_pct = (cmd_max / max(1e-6, prof["full_scale"])) * 100.0
+    dt_anomaly = bool(ts_info["dt_mismatch"] or ts_info["gap_count"] > 0 or ts_info["backward_count"] > 0 or ts_info["duplicate_count"] > 0)
 
     # 根因诊断
     reasons: List[str] = []
@@ -673,45 +893,70 @@ def check_replay_consistency(
         reasons.append(f"日志已截断，虽存在更早快照但缺少 {state_info['missing_bridge_frames']} 个过渡帧")
     elif state_info["source"] == "cold_warmup_truncated":
         reasons.append("日志已截断且起点缺少 pre_step Checkpoint 快照（只能冷启动）")
-    if dt_mismatch:
-        reasons.append(f"检测到帧间隔与标称周期不匹配（均值 {mean_dt * 1000:.2f}ms vs 标称 {nominal_dt * 1000:.2f}ms，可能发生降采样或丢帧）")
-    if i_rmse > 1.0 and i_rmse >= max(p_rmse, d_rmse) * 0.5:
-        reasons.append(f"PID 积分项存在显著初值偏差（I项 RMSE={i_rmse:.2f}）")
-    if d_rmse > 1.0:
-        reasons.append(f"微分滤波历史存在偏差（D项 RMSE={d_rmse:.2f}）")
-    if p_rmse > 1.0:
-        reasons.append(f"比例/斜坡规划状态存在偏差（P项 RMSE={p_rmse:.2f}）")
+    reasons.extend(ts_info["issues"])
+    if sustained_max >= int(prof["sustained_frames"]):
+        reasons.append(f"存在持续性输出偏差（连续 {sustained_max} 帧超过 {prof['sustained_err']}）")
+    if i_rmse > prof["abs_rmse"] and i_rmse >= max(p_rmse, d_rmse) * 0.5:
+        reasons.append(f"PID 积分项存在显著偏差（I项 RMSE={i_rmse:.3f}）")
+    if d_rmse > prof["abs_rmse"]:
+        reasons.append(f"微分滤波历史存在偏差（D项 RMSE={d_rmse:.3f}）")
+    if p_rmse > prof["abs_rmse"]:
+        reasons.append(f"比例/斜坡规划状态存在偏差（P项 RMSE={p_rmse:.3f}）")
 
-    if cmd_rmse <= 0.5 and cmd_max <= 2.0 and not dt_mismatch:
+    if (
+        cmd_rmse <= prof["abs_rmse"]
+        and cmd_max <= prof["abs_max"]
+        and rel_pct <= prof["rel_pct"]
+        and not dt_anomaly
+    ):
         level = "pass"
-        verdict = f"回放一致性通过（输出 RMSE={cmd_rmse:.4f}，最大误差={cmd_max:.4f}），后续算法对比结果可信。"
-    elif cmd_rmse <= 50.0 and rel_pct < 5.0:
+        verdict = f"回放一致性通过（输出 RMSE={cmd_rmse:.4f}，最大误差={cmd_max:.4f}，满量程占比={full_scale_pct:.2f}%），算法基线一致。"
+    elif (
+        cmd_rmse <= prof["abs_rmse"] * 40.0
+        and full_scale_pct < 10.0
+        and ts_info["gap_count"] == 0
+        and ts_info["backward_count"] == 0
+    ):
         level = "warn"
-        verdict = f"回放存在偏差（RMSE={cmd_rmse:.2f}，最大误差={cmd_max:.2f}），建议先恢复 Checkpoint 快照或核查采样率。"
+        verdict = f"回放存在偏差（RMSE={cmd_rmse:.4f}，最大误差={cmd_max:.4f}，满量程={full_scale_pct:.2f}%），请检查参数版本、快照或采样周期。"
     else:
         level = "fail"
-        verdict = f"回放一致性未通过（RMSE={cmd_rmse:.2f}，最大误差={cmd_max:.2f}），当前推演对比不可信！"
+        verdict = f"回放一致性未通过（RMSE={cmd_rmse:.4f}，最大误差={cmd_max:.4f}，满量程={full_scale_pct:.2f}%），当前推演对比不可信！"
 
     if not reasons:
         reasons.append(state_info["note"])
 
     return {
         "level": level,
+        "numeric_replay_level": level,
+        "plant_confidence_note": "开环一致性通过仅说明原始控制器可复现，不代表闭环动力学模型在撞击/打滑下绝对准确。",
         "verdict": verdict,
         "diagnosis": "；".join(reasons),
         "start_index": start_index,
         "end_index": end_index,
-        "start_t_ms": round(frames[start_index].timestamp_us / 1000.0, 2),
-        "end_t_ms": round(frames[end_index - 1].timestamp_us / 1000.0, 2),
+        "start_t_ms": round(ts_info["unwrapped_us"][start_index] / 1000.0, 2),
+        "end_t_ms": round(ts_info["unwrapped_us"][end_index - 1] / 1000.0, 2),
         "cmd_rmse": round(cmd_rmse, 4),
         "cmd_max_err": round(cmd_max, 4),
         "p_rmse": round(p_rmse, 4),
         "i_rmse": round(i_rmse, 4),
         "d_rmse": round(d_rmse, 4),
         "rel_pct": round(rel_pct, 3),
-        "dt_mean_ms": round(mean_dt * 1000.0, 3),
+        "full_scale_pct": round(full_scale_pct, 3),
+        "sustained_err_frames": sustained_max,
+        "tolerances": prof,
+        "dt_mean_ms": ts_info["mean_dt_ms"],
+        "dt_max_ms": ts_info["max_dt_ms"],
+        "dt_jitter_ms": ts_info["jitter_ms"],
         "dt_nominal_ms": round(nominal_dt * 1000.0, 3),
-        "dt_mismatch": dt_mismatch,
+        "dt_mismatch": ts_info["dt_mismatch"],
+        "time_health": {
+            "gap_count": ts_info["gap_count"],
+            "duplicate_count": ts_info["duplicate_count"],
+            "backward_count": ts_info["backward_count"],
+            "wrap_count": ts_info["wrap_count"],
+            "est_dropped_frames": ts_info["est_dropped_frames"],
+        },
         "state_info": state_info,
         "pipeline_summary": {
             "has_pipeline_fields": has_pipeline_fields,
@@ -736,12 +981,32 @@ def simulate_counterfactual(
     use_checkpoint: bool = True,
     scope: str = "select_in_log",
 ) -> Dict[str, Any]:
-    """执行开环影子重演（shadow）或局部闭环平行宇宙推演（closed_loop），与自检共用同一套状态恢复逻辑。"""
+    """执行开环影子重演（shadow，不依赖辨识）或局部闭环平行宇宙推演（closed_loop）。"""
     n = len(frames)
+    if n == 0:
+        raise ValueError("空日志（0 帧），无法执行回放或推演")
     dt = 1.0 / max(1, sample_rate_hz)
-    fork_index = max(0, min(n - 2, int(fork_index)))
+    fork_index = max(0, min(max(0, n - 1), int(fork_index)))
 
-    plant = plant_cache or identify_plant(frames, dt, robot_type, fork_index)
+    ts_info = analyze_timestamps(frames, dt)
+    dts_all = ts_info["dts"]
+
+    if mode == "closed_loop":
+        if n < 30:
+            raise ValueError(f"数据过短（仅 {n} 帧 < 30 帧），无法执行可靠的闭环动力学辨识；请改用开环影子回放或查看原始波形。")
+        plant = plant_cache or identify_plant(frames, dt, robot_type, fork_index)
+    else:
+        # 开环影子回放完全独立于系统辨识，支持 1 帧 / 10 帧 / 25 帧等极短日志
+        plant = {
+            "a": 0.0, "b": 0.0, "c": 0.0, "r2": 0.0,
+            "dist": [0.0] * n,
+            "power_model": {"k_mech": 0.0, "k_loss": 0.0, "p_idle": 0.0},
+            "label": "开环影子回放（跳过动力学辨识）",
+            "identifiable": False,
+            "equiv_inertia": 0.0,
+            "equiv_damping": 0.0,
+        }
+
     a, b, c = plant["a"], plant["b"], plant["c"]
     dist = plant["dist"]
     pm = plant["power_model"]
@@ -877,6 +1142,8 @@ def simulate_counterfactual(
         dt=dt,
         robot_type=robot_type,
         mode=mode,
+        dts=dts_all,
+        max_out=float(params.get("max_out", 0.0)),
     )
 
     return {
@@ -947,11 +1214,12 @@ def sweep_parameters(
                 scope=scope,
             )
             m = res["metrics"]
-            # 综合代价分（越低越好）
+            # 综合代价分（越低越好；对未完成跟踪/零增益参数施加高额惩罚，杜绝误排第一）
+            completion_pen = max(0.0, 75.0 - m["tracking_completion_pct"]) * 5.0
             if robot_type == 2:
-                score = m["sim_cutoffs"] * 100.0 + max(0.0, 25.0 - m["min_sim_buf_j"]) * 3.0 + m["sim_rmse"] * 20.0
+                score = m["sim_cutoffs"] * 100.0 + max(0.0, 25.0 - m["min_sim_buf_j"]) * 3.0 + m["sim_rmse"] * 20.0 + completion_pen
             else:
-                score = m["sim_rmse"] * 2.0 + m["sim_overshoot_pct"] * 0.25 + m["sim_settle_ms"] * 0.01
+                score = m["sim_rmse"] * 2.0 + m["sim_overshoot_pct"] * 0.25 + m["sim_settle_ms"] * 0.01 + completion_pen
             results.append({
                 "kp": round(kp, 2),
                 "kd": round(kd, 2),
@@ -959,9 +1227,14 @@ def sweep_parameters(
                 "overshoot_pct": m["sim_overshoot_pct"],
                 "settle_ms": m["sim_settle_ms"],
                 "rmse": m["sim_rmse"],
+                "iae": m["iae"],
+                "ise": m["ise"],
+                "itae": m["itae"],
+                "tracking_completion_pct": m["tracking_completion_pct"],
                 "min_buf_j": m["min_sim_buf_j"],
                 "cutoffs": m["sim_cutoffs"],
                 "peak_cmd": m["peak_sim_cmd"],
+                "metrics": m,
             })
 
     results.sort(key=lambda r: r["score"])

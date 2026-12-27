@@ -658,14 +658,23 @@ def _gen_robocon_catapult_v2() -> Path:
     return out_path
 
 
-def ensure_all_samples() -> List[Path]:
+def ensure_all_samples(force: bool = False) -> List[Path]:
+    """仅生成缺失的内置样本文件，避免每次启动强制覆盖已有样本（force=True 可强制重生成）。"""
     SAMPLES_DIR.mkdir(parents=True, exist_ok=True)
-    return [
-        _gen_gimbal_crash(),
-        _gen_chassis_power_crash(),
-        _gen_dm4310_mit_crash(),
-        _gen_robocon_catapult_v2(),
+    builders = [
+        ("gimbal_crash", _gen_gimbal_crash),
+        ("chassis_power", _gen_chassis_power_crash),
+        ("dm4310_mit", _gen_dm4310_mit_crash),
+        ("robocon_catapult", _gen_robocon_catapult_v2),
     ]
+    out: List[Path] = []
+    for sid, fn in builders:
+        target = SAMPLES_DIR / SAMPLE_METADATA[sid]["filename"]
+        if force or not target.exists():
+            out.append(fn())
+        else:
+            out.append(target)
+    return out
 
 
 if __name__ == "__main__":

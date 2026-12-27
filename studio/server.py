@@ -567,17 +567,32 @@ class MandomHandler(BaseHTTPRequestHandler):
                 hdr, frms = decode_mandom(raw)
                 uid = f"upload_{uuid.uuid4().hex[:8]}"
                 rec_fork = max(10, min(len(frms) - 2, hdr.trigger_index - int(hdr.sample_rate_hz * 0.5)))
-                fallback_id = "chassis_power" if hdr.robot_type == 2 else ("dm4310_mit" if hdr.robot_type == 3 else "gimbal_crash")
+                # 严格区分已知内置案例文件名/场景与未绑定自定义日志，禁止静默套用不匹配的示例参数并声称可信！
+                matched_sid = None
+                for k_sid, k_meta in SAMPLE_METADATA.items():
+                    if filename == k_meta["filename"] or (
+                        hdr.scene_name and hdr.scene_name in k_meta["title"]
+                    ):
+                        matched_sid = k_sid
+                        break
+
+                fallback_id = matched_sid or (
+                    "chassis_power" if hdr.robot_type == 2 else ("dm4310_mit" if hdr.robot_type == 3 else "gimbal_crash")
+                )
                 base_meta = SAMPLE_METADATA[fallback_id]
+                is_bound = matched_sid is not None
+                warn_prefix = "" if is_bound else "⚠️【未绑定算法/参数基线】自定义导入日志尚未绑定固件版本与参数快照；请先确认控制代码、通道映射及参数后再解读对比结论！"
                 meta = {
                     "id": uid,
                     "filename": filename,
                     "title": f"已导入: {hdr.scene_name or filename}",
-                    "subtitle": f"{hdr.sample_rate_hz}Hz · {len(frms)} 帧 · CRC16 校验通过",
+                    "subtitle": f"{hdr.sample_rate_hz}Hz · {len(frms)} 帧 · CRC16 校验通过 · {'已匹配基线' if is_bound else '待绑定配置'}",
                     "robot_type": hdr.robot_type,
                     "recommended_fork": rec_fork,
                     "algo_file": base_meta["algo_file"],
-                    "bug_summary": "自定义导入的真机黑匣子文件。可拖动时间轴查看异常红点，并修改右侧 C 控制代码进行时间倒流推演。",
+                    "binding_verified": is_bound,
+                    "binding_warning": warn_prefix,
+                    "bug_summary": warn_prefix if warn_prefix else base_meta["bug_summary"],
                     "fix_summary": base_meta["fix_summary"],
                     "param_schema": base_meta["param_schema"],
                     "buggy_params": base_meta["buggy_params"],
