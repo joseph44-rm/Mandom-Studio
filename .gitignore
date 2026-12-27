@@ -13,6 +13,7 @@ __pycache__/
 # 沙盒热编译临时目录与测试输出
 studio/.sandbox_build/
 tests/*.mandom
+tests/*.bin
 
 # IDE 与系统文件
 .vscode/
