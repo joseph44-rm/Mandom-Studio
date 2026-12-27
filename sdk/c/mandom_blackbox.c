@@ -6,9 +6,10 @@
 #include "mandom_blackbox.h"
 #include <string.h>
 
-/* 编译期强校验，确保结构体在不同编译器下严格对齐为 64B 和 96B */
+/* 编译期强校验，确保结构体在不同编译器下严格对齐为 64B、96B 和 128B */
 typedef char mandom_check_hdr_size[(sizeof(MandomFileHeader_t) == MANDOM_HEADER_SIZE) ? 1 : -1];
 typedef char mandom_check_frm_size[(sizeof(MandomFrame_t) == MANDOM_FRAME_SIZE) ? 1 : -1];
+typedef char mandom_check_ckpt_size[(sizeof(MandomCheckpoint_t) == MANDOM_CHECKPOINT_SIZE) ? 1 : -1];
 
 #if !MANDOM_ENABLE
 
@@ -33,6 +34,15 @@ uint16_t Mandom_CRC16(const uint8_t *data, size_t len) { (void)data; (void)len; 
 int32_t Mandom_ExportStream(const MandomBlackbox_t *bb, MandomWriteFn_t write_fn, void *user_ctx)
 {
     (void)bb; (void)write_fn; (void)user_ctx;
+    return 0;
+}
+
+int32_t Mandom_ExportCheckpoints(const MandomCheckpoint_t *ckpts,
+                                 uint32_t count,
+                                 MandomWriteFn_t write_fn,
+                                 void *user_ctx)
+{
+    (void)ckpts; (void)count; (void)write_fn; (void)user_ctx;
     return 0;
 }
 
@@ -237,6 +247,51 @@ int32_t Mandom_ExportStream(const MandomBlackbox_t *bb, MandomWriteFn_t write_fn
     }
     total_bytes += 4;
     return total_bytes;
+}
+
+int32_t Mandom_ExportCheckpoints(const MandomCheckpoint_t *ckpts,
+                                 uint32_t count,
+                                 MandomWriteFn_t write_fn,
+                                 void *user_ctx)
+{
+    if (!ckpts || count == 0u || !write_fn) {
+        return -1;
+    }
+
+    uint8_t blk_hdr[8];
+    blk_hdr[0] = (uint8_t)MANDOM_CKPT_MAGIC_0;
+    blk_hdr[1] = (uint8_t)MANDOM_CKPT_MAGIC_1;
+    blk_hdr[2] = (uint8_t)MANDOM_CKPT_MAGIC_2;
+    blk_hdr[3] = (uint8_t)MANDOM_CKPT_MAGIC_3;
+    blk_hdr[4] = (uint8_t)(count & 0xFFu);
+    blk_hdr[5] = (uint8_t)((count >> 8) & 0xFFu);
+    blk_hdr[6] = (uint8_t)((count >> 16) & 0xFFu);
+    blk_hdr[7] = (uint8_t)((count >> 24) & 0xFFu);
+
+    uint16_t crc = 0xFFFFu;
+    crc = crc16_update(crc, blk_hdr, sizeof(blk_hdr));
+    if (write_fn(blk_hdr, sizeof(blk_hdr), user_ctx) != 0) {
+        return -1;
+    }
+    int32_t total = (int32_t)sizeof(blk_hdr);
+
+    for (uint32_t i = 0; i < count; ++i) {
+        crc = crc16_update(crc, (const uint8_t *)&ckpts[i], sizeof(MandomCheckpoint_t));
+        if (write_fn(&ckpts[i], sizeof(MandomCheckpoint_t), user_ctx) != 0) {
+            return -1;
+        }
+        total += (int32_t)sizeof(MandomCheckpoint_t);
+    }
+
+    uint8_t tail[4];
+    tail[0] = (uint8_t)(crc & 0xFFu);
+    tail[1] = (uint8_t)((crc >> 8) & 0xFFu);
+    tail[2] = 0u;
+    tail[3] = 0u;
+    if (write_fn(tail, sizeof(tail), user_ctx) != 0) {
+        return -1;
+    }
+    return total + 4;
 }
 
 #endif /* MANDOM_ENABLE */

@@ -48,9 +48,14 @@ extern "C" {
 #define MANDOM_MAGIC_1 'N'
 #define MANDOM_MAGIC_2 'D'
 #define MANDOM_MAGIC_3 'M'
+#define MANDOM_CKPT_MAGIC_0 'M'
+#define MANDOM_CKPT_MAGIC_1 'C'
+#define MANDOM_CKPT_MAGIC_2 'K'
+#define MANDOM_CKPT_MAGIC_3 'P'
 #define MANDOM_PROTOCOL_VERSION 0x0100u
 #define MANDOM_FRAME_SIZE       96u
 #define MANDOM_HEADER_SIZE      64u
+#define MANDOM_CHECKPOINT_SIZE  128u
 
 /** 机器人/子系统动力学模板类型 */
 typedef enum {
@@ -143,6 +148,27 @@ typedef struct MANDOM_PACKED {
     float    aux[5];            /**< 5 个自定义扩展浮点通道 */
 } MandomFrame_t;
 
+/**
+ * @brief 128 字节控制器内部状态快照（Checkpoint）
+ *
+ * 用于解决黑匣子仅截取运行中间一段时“缺少历史内部状态导致回放失真”的问题。
+ * 建议低频周期性保存（如每 50~100ms 存一条，50 条仅占 6.25 KB RAM）或在环形窗口首帧保存。
+ * 字段与 mandom_algo_api.h 中的 MandomAlgoState_t 严格 1:1 对应。
+ */
+typedef struct MANDOM_PACKED {
+    char     magic[4];         /**< 固定 "MCKP" */
+    uint32_t timestamp_us;     /**< 快照对应的微秒时间戳 */
+    uint32_t tick;             /**< 控制器累计执行步数 */
+    uint32_t state_mode;       /**< 状态机当前阶段/模式枚举 */
+    double   integral;         /**< PID 积分器累积值 */
+    double   prev_err;         /**< 上一拍误差 */
+    double   prev_target;      /**< 上一拍目标（斜坡/前馈历史） */
+    double   filtered_target;  /**< 斜坡/滤波平滑后的内部目标 */
+    double   prev_d;           /**< 滤波后的微分项历史 */
+    double   last_out;         /**< 上一拍总输出 */
+    double   user_mem[8];      /**< 扩展槽：卡尔曼状态、电机多圈累计角、滤波器历史等 */
+} MandomCheckpoint_t;
+
 #pragma pack(pop)
 
 /** 黑匣子实例句柄 */
@@ -212,6 +238,16 @@ uint16_t Mandom_CRC16(const uint8_t *data, size_t len);
  * @return 成功返回写入总字节数；失败返回 -1
  */
 int32_t Mandom_ExportStream(const MandomBlackbox_t *bb, MandomWriteFn_t write_fn, void *user_ctx);
+
+/**
+ * @brief 可选：在 .mandom 主体（Header + Frames + Footer）之后附加 Checkpoint 状态快照扩展块
+ * @note 建议仅在导出端低优先级任务中调用；PC 端 Mandom-Studio 会自动识别并恢复对应状态。
+ * @return 成功返回附加的字节数；失败返回 -1
+ */
+int32_t Mandom_ExportCheckpoints(const MandomCheckpoint_t *ckpts,
+                                 uint32_t count,
+                                 MandomWriteFn_t write_fn,
+                                 void *user_ctx);
 
 #ifdef __cplusplus
 }
