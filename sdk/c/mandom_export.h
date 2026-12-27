@@ -80,6 +80,7 @@ typedef struct {
     uint32_t tx_timeout_ms;    /**< 等待 DMA/USB TX 完成超时（如 200ms） */
     uint32_t ack_timeout_ms;   /**< 等待 PC ACK 超时（如 300ms） */
     uint32_t busy_retry_ms;    /**< BUSY/发送错误退避间隔（如 5ms） */
+    uint32_t busy_timeout_ms;  /**< 持续 BUSY 总超时（如 500ms），防止死等 */
 } MandomExportConfig_t;
 
 /** 导出会话源类型 */
@@ -114,6 +115,9 @@ typedef struct {
     uint8_t                retry_count;
     uint32_t               state_ts_ms;
     uint32_t               next_try_ms;
+    uint32_t               busy_start_ms;  /**< 持续 BUSY 起始时间，0 表示当前未处于 BUSY */
+    uint8_t                busy_active;
+    uint8_t                tx_hw_pending;  /**< 1=硬件仍可能占有 tx_buf，未收到完成/错误回调前严禁覆写 */
 
     /* 预计算的整包快照元数据（确保导出期间即使外部并发也使用一致快照） */
     uint32_t               snap_count;
@@ -124,7 +128,7 @@ typedef struct {
     uint16_t               stream_crc;    /**< 整个 .mandom 主体流的 CRC16 */
     uint32_t               main_bytes;    /**< Header + [Desc] + Frames + 4B Footer */
     uint32_t               ckpt_bytes;    /**< 可选 MCKP 块总字节数 */
-    uint8_t                last_err;      /**< 调试错误码：0=无,1=TX超时,2=ACK超时,3=重试耗尽,4=ABORT */
+    uint8_t                last_err;      /**< 错误码：0=无,1=TX超时/错误,2=ACK超时,3=重试耗尽,4=ABORT,5=持续BUSY超时 */
 } MandomExporter_t;
 
 /** 获取推荐默认配置 */

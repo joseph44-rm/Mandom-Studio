@@ -10,7 +10,7 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT_DIR / "studio"))
 
 from blackbox_codec import decode_mandom
-from reliable_rx import ReliableStreamReceiver, MSG_ACK, MSG_NACK, MSG_ABORT, PKT_HDR_STRUCT
+from reliable_rx import ReliableStreamReceiver, StreamDeframer, MSG_ACK, MSG_NACK, MSG_ABORT, PKT_HDR_STRUCT
 
 
 def _read_dumped_packets(path: Path) -> list[bytes]:
@@ -90,6 +90,32 @@ def main() -> None:
     res3 = rx3.feed_packet(bad_pkt)
     assert not res3.completed and res3.reply_packet[4] == MSG_ABORT
     print("[PASS] 整包校验失败时正确回传 ABORT，阻止清空车端冻结数据")
+    # 4. 模拟 PC 在末包到达前重启（仅收到最后一个包）-> 绝不能回普通 ACK，必须回 NACK(0) 请求缺包！
+    rx_restart = ReliableStreamReceiver()
+    res_last_only = rx_restart.feed_packet(v1_pkts[-1])
+    assert not res_last_only.completed and res_last_only.reply_packet is not None
+    assert res_last_only.reply_packet[4] == MSG_NACK
+    _, _, _, _, req_seq, _, _, _ = PKT_HDR_STRUCT.unpack_from(res_last_only.reply_packet, 0)
+    assert req_seq == 0
+
+    # 5. 模拟 USB CDC / UART 拆包与粘包字节流解析 + 最终 ACK 丢失后的幂等重传
+    merged = b"GARBAGE" + b"".join(v1_pkts)
+    deframer = StreamDeframer()
+    recovered = []
+    for i in range(0, len(merged), 17):
+        recovered.extend(deframer.feed(merged[i:i + 17]))
+    assert len(recovered) == len(v1_pkts)
+    rx_idem = ReliableStreamReceiver()
+    for p in recovered:
+        r_tmp = rx_idem.feed_packet(p)
+    assert r_tmp.completed
+    # 重发末包 -> 幂等再次返回完成 ACK(0xFFFF)
+    r_dup_last = rx_idem.feed_packet(recovered[-1])
+    assert r_dup_last.completed and r_dup_last.reply_packet[4] == MSG_ACK
+    _, _, _, _, dup_ack_seq, _, _, _ = PKT_HDR_STRUCT.unpack_from(r_dup_last.reply_packet, 0)
+    assert dup_ack_seq == 0xFFFF
+    print("[PASS] PC 重启末包防护 / 字节流拆包粘包 / 末包完成 ACK 幂等重传全部通过")
+
     print("=== 可靠导出 PC 端重组互通测试全部通过 ===")
 
 

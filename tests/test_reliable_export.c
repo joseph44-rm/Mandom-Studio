@@ -98,6 +98,25 @@ int main(void)
 
     assert(MandomExport_Init(&exp, tx_buf, sizeof(tx_buf), mock_send, &mock, &cfg) == 0);
 
+    /* 1.5 测试持续 BUSY 超时退出并保留冻结数据 */
+    MandomExportConfig_t busy_cfg = MandomExport_DefaultConfig();
+    busy_cfg.busy_retry_ms   = 10u;
+    busy_cfg.busy_timeout_ms = 50u;
+    busy_cfg.max_retries     = 5u;
+    mock.busy_once    = 100;
+    mock.fail_on_call = 0;
+    assert(MandomExport_Init(&exp, tx_buf, sizeof(tx_buf), mock_send, &mock, &busy_cfg) == 0);
+    assert(MandomExport_StartV1(&exp, &bb, &ck, 1u, 0u) == 0);
+    assert(MandomExport_Poll(&exp, 0u) == MANDOM_EXP_SENDING);
+    assert(MandomExport_Poll(&exp, 30u) == MANDOM_EXP_SENDING);
+    assert(MandomExport_Poll(&exp, 55u) == MANDOM_EXP_FAILED);
+    assert(exp.last_err == 5u && Mandom_IsFrozen(&bb) == 1);
+
+    /* 恢复测试配置 */
+    mock.busy_once  = 0;
+    mock.send_calls = 0;
+    assert(MandomExport_Init(&exp, tx_buf, sizeof(tx_buf), mock_send, &mock, &cfg) == 0);
+
     /* 2. 测试 BUSY 重试、DMA tx_buf 不可变性、第 2 包失败后禁止 Reset */
     mock.busy_once    = 1;
     mock.fail_on_call = 3; /* 第 1 次 BUSY, 第 2 次发包0 OK, 第 3 次发包1 ERROR */
@@ -132,10 +151,15 @@ int main(void)
     /* 125ms 超时 -> retry 2 */
     assert(MandomExport_Poll(&exp, 125u) == MANDOM_EXP_SENDING);
     assert(MandomExport_Poll(&exp, 130u) == MANDOM_EXP_TX_IN_FLIGHT);
-    /* 230ms TX 超时 -> 重试耗尽 -> FAILED */
+    /* 230ms TX 超时 -> 进入 FAILED 且 tx_hw_pending=1（未收到硬件回调前严禁覆写重启） */
     assert(MandomExport_Poll(&exp, 230u) == MANDOM_EXP_FAILED);
+    assert(exp.tx_hw_pending == 1u);
+    assert(MandomExport_StartV1(&exp, &bb, &ck, 1u, 235u) == -2);
     assert(MandomExport_ResetV1IfConfirmed(&exp, &bb) == -1);
     assert(Mandom_IsFrozen(&bb) == 1 && bb.count == 6u);
+    /* 硬件报错回调释放 DMA 缓冲后才允许重新发起导出 */
+    MandomExport_OnTxError(&exp, 240u);
+    assert(exp.tx_hw_pending == 0u);
 
     /* 3. 中断后重新导出（新 session_id，过滤旧会话残留 ACK），并保存真实包流供 Python 验证 */
     uint16_t old_sid = exp.session_id;
@@ -152,8 +176,9 @@ int main(void)
     assert(MandomExport_OnRxPacket(&exp, ctrl, sizeof(ctrl), t) == 0);
     assert(exp.cur_seq == 0u);
 
-    /* 正常完成全部数据包并测试一次 NACK 重传 */
+    /* 正常完成全部数据包，验证：NACK 重传 + 末包普通 ACK 绝不能直接进入 DONE！ */
     int nack_tested = 0;
+    int last_normal_ack_tested = 0;
     while (exp.state != MANDOM_EXP_DONE) {
         MandomExportState_t st = MandomExport_Poll(&exp, t);
         if (st == MANDOM_EXP_TX_IN_FLIGHT) {
@@ -162,6 +187,16 @@ int main(void)
                 nack_tested = 1;
                 make_ctrl_pkt(ctrl, MANDOM_MSG_NACK, exp.session_id, 1u);
                 MandomExport_OnRxPacket(&exp, ctrl, sizeof(ctrl), t + 2u);
+            } else if (exp.cur_seq + 1u >= exp.total_packets && !last_normal_ack_tested) {
+                last_normal_ack_tested = 1;
+                /* 发送末包普通 ACK(cur_seq)，必须拒绝进入 DONE！ */
+                make_ctrl_pkt(ctrl, MANDOM_MSG_ACK, exp.session_id, exp.cur_seq);
+                assert(MandomExport_OnRxPacket(&exp, ctrl, sizeof(ctrl), t + 2u) == 0);
+                assert(exp.state == MANDOM_EXP_WAIT_ACK);
+                assert(MandomExport_ResetV1IfConfirmed(&exp, &bb) == -1);
+                /* 再发整包校验确认 ACK(0xFFFF) 才允许进入 DONE！ */
+                make_ctrl_pkt(ctrl, MANDOM_MSG_ACK, exp.session_id, 0xFFFFu);
+                assert(MandomExport_OnRxPacket(&exp, ctrl, sizeof(ctrl), t + 3u) == 1);
             } else {
                 uint16_t ack_seq = (exp.cur_seq + 1u >= exp.total_packets) ? 0xFFFFu : exp.cur_seq;
                 make_ctrl_pkt(ctrl, MANDOM_MSG_ACK, exp.session_id, ack_seq);
@@ -171,6 +206,7 @@ int main(void)
         t += 5u;
         assert(t < 5000u);
     }
+    assert(last_normal_ack_tested == 1);
     fclose(dump_v1);
     assert(MandomExport_CanReset(&exp) == 1);
     assert(MandomExport_ResetV1IfConfirmed(&exp, &bb) == 0);

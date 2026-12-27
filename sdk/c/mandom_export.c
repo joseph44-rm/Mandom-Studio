@@ -198,11 +198,12 @@ static void prepare_packet(MandomExporter_t *exp)
 MandomExportConfig_t MandomExport_DefaultConfig(void)
 {
     MandomExportConfig_t cfg;
-    cfg.max_payload    = MANDOM_PKT_MAX_PAYLOAD;
-    cfg.max_retries    = 5u;
-    cfg.tx_timeout_ms  = 200u;
-    cfg.ack_timeout_ms = 300u;
-    cfg.busy_retry_ms  = 5u;
+    cfg.max_payload     = MANDOM_PKT_MAX_PAYLOAD;
+    cfg.max_retries     = 5u;
+    cfg.tx_timeout_ms   = 200u;
+    cfg.ack_timeout_ms  = 300u;
+    cfg.busy_retry_ms   = 5u;
+    cfg.busy_timeout_ms = 500u;
     return cfg;
 }
 
@@ -244,6 +245,9 @@ static int start_common(MandomExporter_t *exp, uint32_t now_ms)
     exp->retry_count   = 0u;
     exp->pkt_prepared  = 0;
     exp->last_err      = 0u;
+    exp->busy_active   = 0u;
+    exp->busy_start_ms = 0u;
+    exp->tx_hw_pending = 0u;
     exp->state_ts_ms   = now_ms;
     exp->next_try_ms   = now_ms;
     exp->state         = MANDOM_EXP_SENDING;
@@ -257,7 +261,7 @@ int MandomExport_StartV1(MandomExporter_t *exp,
                          uint32_t now_ms)
 {
     if (!exp || !bb || bb->count == 0u) return -1;
-    if (exp->state == MANDOM_EXP_TX_IN_FLIGHT) return -2; /* 严禁在 DMA 发送中途覆盖状态 */
+    if (exp->state == MANDOM_EXP_TX_IN_FLIGHT || exp->tx_hw_pending) return -2; /* 严禁在 DMA 仍持有 tx_buf 时覆盖状态 */
 
     MANDOM_ENTER_CRITICAL();
     exp->src_type         = MANDOM_SRC_V1;
@@ -290,7 +294,7 @@ int MandomExport_StartV2(MandomExporter_t *exp,
                          uint32_t now_ms)
 {
     if (!exp || !sb || sb->count == 0u) return -1;
-    if (exp->state == MANDOM_EXP_TX_IN_FLIGHT) return -2;
+    if (exp->state == MANDOM_EXP_TX_IN_FLIGHT || exp->tx_hw_pending) return -2;
 
     MANDOM_ENTER_CRITICAL();
     exp->src_type         = MANDOM_SRC_V2;
@@ -340,26 +344,45 @@ MandomExportState_t MandomExport_Poll(MandomExporter_t *exp, uint32_t now_ms)
             return exp->state;
         }
         /* 若本包已在 tx_buf 中就绪（例如刚才 BUSY 或重试），直接复用绝不重复打包 */
+        if (exp->tx_hw_pending) {
+            /* 硬件 DMA 仍可能持有 tx_buf，未释放前严禁覆写 */
+            return exp->state;
+        }
         if (!exp->pkt_prepared) {
             prepare_packet(exp);
         }
         {
             MandomTxStatus_t rc = exp->send_fn(exp->tx_buf, exp->tx_pkt_len, exp->user_ctx);
             if (rc == MANDOM_TX_OK) {
-                exp->state       = MANDOM_EXP_TX_IN_FLIGHT;
-                exp->state_ts_ms = now_ms;
+                exp->busy_active   = 0u;
+                exp->tx_hw_pending = 1u;
+                exp->state         = MANDOM_EXP_TX_IN_FLIGHT;
+                exp->state_ts_ms   = now_ms;
             } else if (rc == MANDOM_TX_BUSY) {
+                if (!exp->busy_active) {
+                    exp->busy_active   = 1u;
+                    exp->busy_start_ms = now_ms;
+                } else if (exp->cfg.busy_timeout_ms > 0u &&
+                           (uint32_t)(now_ms - exp->busy_start_ms) >= exp->cfg.busy_timeout_ms) {
+                    /* 持续 BUSY 超时：安全退出为 FAILED 并保留全部冻结数据 */
+                    exp->busy_active = 0u;
+                    exp->state       = MANDOM_EXP_FAILED;
+                    exp->last_err    = 5u;
+                    return exp->state;
+                }
                 exp->next_try_ms = now_ms + exp->cfg.busy_retry_ms;
             } else {
+                exp->busy_active = 0u;
                 schedule_retry(exp, now_ms, 1u);
             }
         }
         break;
 
     case MANDOM_EXP_TX_IN_FLIGHT:
-        /* 发送期间严格禁止修改 tx_buf；仅检测硬件完成回调是否超时 */
+        /* 发送期间严格禁止修改 tx_buf；DMA 超时后进入 FAILED 保留冻结数据（不盲目覆写 DMA 缓冲） */
         if ((uint32_t)(now_ms - exp->state_ts_ms) >= exp->cfg.tx_timeout_ms) {
-            schedule_retry(exp, now_ms, 1u);
+            exp->state    = MANDOM_EXP_FAILED;
+            exp->last_err = 1u;
         }
         break;
 
@@ -377,14 +400,18 @@ MandomExportState_t MandomExport_Poll(MandomExporter_t *exp, uint32_t now_ms)
 
 void MandomExport_OnTxComplete(MandomExporter_t *exp, uint32_t now_ms)
 {
-    if (!exp || exp->state != MANDOM_EXP_TX_IN_FLIGHT) return;
+    if (!exp) return;
+    exp->tx_hw_pending = 0u;
+    if (exp->state != MANDOM_EXP_TX_IN_FLIGHT) return;
     exp->state       = MANDOM_EXP_WAIT_ACK;
     exp->state_ts_ms = now_ms;
 }
 
 void MandomExport_OnTxError(MandomExporter_t *exp, uint32_t now_ms)
 {
-    if (!exp || exp->state != MANDOM_EXP_TX_IN_FLIGHT) return;
+    if (!exp) return;
+    exp->tx_hw_pending = 0u;
+    if (exp->state != MANDOM_EXP_TX_IN_FLIGHT) return;
     schedule_retry(exp, now_ms, 1u);
 }
 
@@ -426,24 +453,21 @@ int MandomExport_OnRxPacket(MandomExporter_t *exp, const uint8_t *rx_buf, size_t
     }
 
     if (msg_type == (uint8_t)MANDOM_MSG_ACK) {
-        /* PC 端整包校验完成确认（seq == 0xFFFF） */
+        /* 唯一允许进入 DONE 的条件：PC 端完成全部数据包、主体 CRC 与可选 MCKP CRC 校验后回传 ACK(0xFFFF) */
         if (seq == 0xFFFFu && exp->cur_seq + 1u >= exp->total_packets) {
             exp->state = MANDOM_EXP_DONE;
             return 1;
         }
-        if (seq == exp->cur_seq) {
+        /* 普通单包 ACK：仅在非末包时推进序号；若为末包普通 ACK，绝不允许直接进入 DONE！ */
+        if (seq == exp->cur_seq && exp->cur_seq + 1u < exp->total_packets) {
             exp->retry_count  = 0u;
             exp->pkt_prepared = 0;
-            if (exp->cur_seq + 1u >= exp->total_packets) {
-                /* 等待或视为全部确认（若 PC 仅回最后包序号，也必须通过整包校验后再回 ACK） */
-                exp->state = MANDOM_EXP_DONE;
-                return 1;
-            }
             exp->cur_seq++;
             exp->next_try_ms = now_ms;
             exp->state       = MANDOM_EXP_SENDING;
             return 1;
         }
+        return 0;
     }
     return 0;
 }

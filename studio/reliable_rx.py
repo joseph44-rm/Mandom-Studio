@@ -107,8 +107,20 @@ class ReliableStreamReceiver:
         payload = raw[PKT_HDR_STRUCT.size:PKT_HDR_STRUCT.size + plen]
         self.chunks[seq] = payload
 
-        # 尚未收齐：回传本包 ACK
+        # 尚未收齐所有分包：
         if len(self.chunks) < self.total_packets:
+            # 关键安全保护：如果 PC 端在末包到达前重启，仅收到最后一个包而缺少前面的包，
+            # 绝不能返回普通末包 ACK 误导车端！必须返回 NACK 请求首个缺失的包序号！
+            if seq + 1 >= self.total_packets:
+                missing_seq = next(i for i in range(self.total_packets) if i not in self.chunks)
+                return RxResult(
+                    reply_packet=build_control_packet(MSG_NACK, sid, missing_seq, self.total_packets),
+                    completed=False,
+                    error=f"缺少前置分包 #{missing_seq}（疑似 PC 端重连），已拒绝确认并请求重传",
+                    session_id=sid,
+                    received_packets=len(self.chunks),
+                    total_packets=self.total_packets,
+                )
             return RxResult(
                 reply_packet=build_control_packet(MSG_ACK, sid, seq, self.total_packets),
                 completed=False,
@@ -142,3 +154,36 @@ class ReliableStreamReceiver:
             received_packets=len(self.chunks),
             total_packets=self.total_packets,
         )
+
+
+class StreamDeframer:
+    """
+    USB CDC / UART 字节流拆包与粘包解析器：
+    将任意分片或粘连的原始字节流准确切分为完整的 "MXPT" 数据包。
+    """
+
+    def __init__(self) -> None:
+        self._buf = bytearray()
+
+    def feed(self, chunk: bytes) -> list[bytes]:
+        self._buf.extend(chunk)
+        packets: list[bytes] = []
+        while True:
+            idx = self._buf.find(PKT_MAGIC)
+            if idx < 0:
+                # 最多保留末尾 3 字节防止 magic 跨 chunk 截断
+                if len(self._buf) > 3:
+                    del self._buf[:-3]
+                break
+            if idx > 0:
+                del self._buf[:idx]
+            if len(self._buf) < PKT_HDR_STRUCT.size:
+                break
+            _, _, _, _, _, _, plen, _ = PKT_HDR_STRUCT.unpack_from(self._buf, 0)
+            total_len = PKT_OVERHEAD + plen
+            if len(self._buf) < total_len:
+                break
+            pkt = bytes(self._buf[:total_len])
+            del self._buf[:total_len]
+            packets.append(pkt)
+        return packets
