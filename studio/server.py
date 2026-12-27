@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import mimetypes
 import shutil
@@ -58,8 +59,40 @@ def pick_free_port(start_port: int = DEFAULT_PORT, span: int = 30) -> int:
     return 0
 
 
+def _sanitize_utf8_c(text: str, max_bytes: int) -> str:
+    """按 UTF-8 实际字节数安全截断字符串（保留完整多字节中文字符，杜绝数组溢出与转义风险）。"""
+    cleaned = str(text).replace("\\", "").replace('"', "").replace("\r", "").replace("\n", "")
+    limit = max(0, max_bytes - 1)  # 预留 '\0'
+    out_chars: List[str] = []
+    used = 0
+    for ch in cleaned:
+        cb = len(ch.encode("utf-8"))
+        if used + cb > limit:
+            break
+        out_chars.append(ch)
+        used += cb
+    return "".join(out_chars)
+
+
+def _dedupe_channel_names(channels: List[Dict[str, Any]]) -> List[str]:
+    seen = set()
+    names: List[str] = []
+    for idx, ch in enumerate(channels):
+        base = _sanitize_utf8_c(ch.get("name", f"ch_{idx}"), 16) or f"ch_{idx}"
+        cand = base
+        suffix = 1
+        while cand in seen:
+            sfx = f"_{suffix}"
+            cand = _sanitize_utf8_c(base, 16 - len(sfx)) + sfx
+            suffix += 1
+        seen.add(cand)
+        names.append(cand)
+    return names
+
+
 def generate_stm32_snippet(robot_type: int, sample_rate_hz: int, window_sec: int, scene_name: str) -> str:
-    """生成可直接编译接入 STM32 工程的完整 V1.0 C99 模板（含零开销开关、Checkpoint 与可靠异步导出）。"""
+    """生成可直接编译接入 STM32 工程的完整 V1.0 C99 模板（含零开销开关、窗口同步 Checkpoint 与可靠异步导出）。"""
+    safe_scene = _sanitize_utf8_c(scene_name, 40)
     total_frames = max(200, min(10000, sample_rate_hz * window_sec))
     post_frames = max(50, total_frames // 5)
     ckpt_period = max(1, sample_rate_hz // 20)  # 默认每 50ms 采集一次 pre_step Checkpoint
@@ -137,6 +170,7 @@ def generate_stm32_snippet(robot_type: int, sample_rate_hz: int, window_sec: int
         f"    uint16_t vision_age_ms;\n"
         f"    uint8_t vision_valid, power_24v_mask, state_mode, manual_trig;\n"
         f"    double integral, prev_err, prev_target, filtered_target, prev_d, last_out;\n"
+        f"    double user_mem[8];\n"
         f"    uint32_t algo_tick;\n"
         f"}} MandomUserSignals_t;\n\n"
         f"#if !MANDOM_ENABLE\n"
@@ -150,6 +184,7 @@ def generate_stm32_snippet(robot_type: int, sample_rate_hz: int, window_sec: int
         f"#else\n\n"
         f"static MandomFrame_t g_mandom_buf[{total_frames}u];\n"
         f"static MandomCheckpoint_t g_ckpts[{ckpt_cap}u];\n"
+        f"static MandomCheckpoint_t g_ckpts_export[{ckpt_cap}u];\n"
         f"static uint32_t g_ckpt_write = 0u, g_ckpt_count = 0u, g_tick_div = 0u;\n"
         f"static uint8_t g_tx_buf[{tx_bytes}u];\n"
         f"static MandomBlackbox_t g_blackbox;\n"
@@ -157,10 +192,27 @@ def generate_stm32_snippet(robot_type: int, sample_rate_hz: int, window_sec: int
         f"static uint8_t g_export_started = 0u;\n\n"
         f"void Mandom_UserInit(void)\n{{\n"
         f"    Mandom_Init(&g_blackbox, g_mandom_buf, {total_frames}u, {post_frames}u, {sample_rate_hz}u,\n"
-        f"                {type_enum}, \"{scene_name}\");\n"
+        f"                {type_enum}, \"{safe_scene}\");\n"
         f"    MandomExportConfig_t cfg = MandomExport_DefaultConfig();\n"
         f"    MandomExport_Init(&g_exporter, g_tx_buf, sizeof(g_tx_buf), MandomPort_AsyncSend, NULL, &cfg);\n"
         f"    g_ckpt_write = 0u; g_ckpt_count = 0u; g_tick_div = 0u; g_export_started = 0u;\n"
+        f"}}\n\n"
+        f"static uint32_t collect_valid_ckpts_v1(void)\n{{\n"
+        f"    if (g_blackbox.count == 0u || g_ckpt_count == 0u) return 0u;\n"
+        f"    uint32_t oldest_idx = (g_blackbox.count < g_blackbox.capacity) ? 0u : g_blackbox.write_idx;\n"
+        f"    uint32_t newest_idx = (oldest_idx + g_blackbox.count - 1u) % g_blackbox.capacity;\n"
+        f"    uint32_t ts_min = g_blackbox.buffer[oldest_idx].timestamp_us;\n"
+        f"    uint32_t ts_max = g_blackbox.buffer[newest_idx].timestamp_us;\n"
+        f"    uint32_t c_old  = (g_ckpt_count < {ckpt_cap}u) ? 0u : g_ckpt_write;\n"
+        f"    uint32_t out_n  = 0u;\n"
+        f"    for (uint32_t i = 0u; i < g_ckpt_count; ++i) {{\n"
+        f"        const MandomCheckpoint_t *ck = &g_ckpts[(c_old + i) % {ckpt_cap}u];\n"
+        f"        int in_win = (ts_min <= ts_max)\n"
+        f"            ? (ck->timestamp_us >= ts_min && ck->timestamp_us <= ts_max)\n"
+        f"            : (ck->timestamp_us >= ts_min || ck->timestamp_us <= ts_max);\n"
+        f"        if (in_win) g_ckpts_export[out_n++] = *ck;\n"
+        f"    }}\n"
+        f"    return out_n;\n"
         f"}}\n\n"
         f"static void capture_checkpoint(const MandomUserSignals_t *sig, uint32_t ts_us)\n{{\n"
         f"    if (Mandom_IsFrozen(&g_blackbox)) return;\n"
@@ -172,6 +224,7 @@ def generate_stm32_snippet(robot_type: int, sample_rate_hz: int, window_sec: int
         f"    ck.integral = sig->integral; ck.prev_err = sig->prev_err;\n"
         f"    ck.prev_target = sig->prev_target; ck.filtered_target = sig->filtered_target;\n"
         f"    ck.prev_d = sig->prev_d; ck.last_out = sig->last_out;\n"
+        f"    memcpy(ck.user_mem, sig->user_mem, sizeof(ck.user_mem));\n"
         f"    g_ckpts[g_ckpt_write] = ck;\n"
         f"    g_ckpt_write = (g_ckpt_write + 1u) % {ckpt_cap}u;\n"
         f"    if (g_ckpt_count < {ckpt_cap}u) g_ckpt_count++;\n"
@@ -216,21 +269,23 @@ def generate_stm32_snippet(robot_type: int, sample_rate_hz: int, window_sec: int
         f"void Mandom_UserBackgroundPoll(void)\n{{\n"
         f"    uint32_t now = MandomPort_GetMillis();\n"
         f"    if (Mandom_IsFrozen(&g_blackbox) && !g_export_started) {{\n"
-        f"        if (MandomExport_StartV1(&g_exporter, &g_blackbox, g_ckpts, g_ckpt_count, now) == 0) {{\n"
+        f"        uint32_t valid_ck = collect_valid_ckpts_v1();\n"
+        f"        if (MandomExport_StartV1(&g_exporter, &g_blackbox, g_ckpts_export, valid_ck, now) == 0) {{\n"
         f"            g_export_started = 1u;\n"
         f"        }}\n"
         f"    }}\n"
         f"    MandomExportState_t st = MandomExport_Poll(&g_exporter, now);\n"
         f"    if (st == MANDOM_EXP_DONE) {{\n"
         f"        if (MandomExport_ResetV1IfConfirmed(&g_exporter, &g_blackbox) == 0) {{\n"
-        f"            g_ckpt_write = 0u; g_ckpt_count = 0u; g_export_started = 0u;\n"
+        f"            g_ckpt_write = 0u; g_ckpt_count = 0u; g_tick_div = 0u; g_export_started = 0u;\n"
         f"        }}\n"
         f"    }}\n"
         f"    /* 导出失败(FAILED)时严禁 Reset，保留冻结数据，等待调用 Mandom_UserRetryExport() */\n"
         f"}}\n\n"
         f"void Mandom_UserRetryExport(void)\n{{\n"
         f"    if (Mandom_IsFrozen(&g_blackbox) && g_exporter.state == MANDOM_EXP_FAILED) {{\n"
-        f"        g_export_started = (MandomExport_StartV1(&g_exporter, &g_blackbox, g_ckpts, g_ckpt_count, MandomPort_GetMillis()) == 0) ? 1u : 0u;\n"
+        f"        uint32_t valid_ck = collect_valid_ckpts_v1();\n"
+        f"        g_export_started = (MandomExport_StartV1(&g_exporter, &g_blackbox, g_ckpts_export, valid_ck, MandomPort_GetMillis()) == 0) ? 1u : 0u;\n"
         f"    }}\n"
         f"}}\n"
         f"void Mandom_UserOnTxComplete(void) {{ MandomExport_OnTxComplete(&g_exporter, MandomPort_GetMillis()); }}\n"
@@ -266,12 +321,14 @@ def generate_v2_snippet(channels: List[Dict[str, Any]], sample_rate_hz: int, win
         5: "MANDOM_ROLE_POWER",
         6: "MANDOM_ROLE_BUFFER",
     }
+    safe_scene = _sanitize_utf8_c(scene_name, 40)
+    unique_names = _dedupe_channel_names(clean_chs)
     ch_lines = []
     for idx, ch in enumerate(clean_chs):
-        cname = str(ch.get("name", f"ch_{idx}"))[:15].replace('"', "")
-        cunit = str(ch.get("unit", ""))[:7].replace('"', "")
+        cname = unique_names[idx]
+        cunit = _sanitize_utf8_c(ch.get("unit", ""), 8)
         crole = role_enum_map.get(int(ch.get("role", 0)), "MANDOM_ROLE_GENERIC")
-        # 严格使用 C99 合法常量结构体初始化，禁止在文件作用域调用普通 C 函数！
+        # 严格使用 C99 合法常量结构体初始化 + UTF-8 实际字节安全截断（中文名绝不溢出数组！）
         ch_lines.append(
             f'    {{ "{cname}", "{cunit}", (uint8_t){crole}, {idx % 8}u, {{0u}} }},'
         )
@@ -281,7 +338,7 @@ def generate_v2_snippet(channels: List[Dict[str, Any]], sample_rate_hz: int, win
         warn = f" * ⚠️ 注意：总计约 {ram_kb + ckpt_kb:.1f} KB，STM32F407 建议降采样或缩短窗口。\n"
 
     return (
-        f"/* 自动生成：Mandom V2.0 自描述自定义通道完整 C99 模板（兼容 GCC / Keil AC6）\n"
+        f"/* 自动生成：Mandom V2.0 自描述自定义通道完整 C99 模板（兼容 GCC / Keil AC6 / 中文 UTF-8）\n"
         f" * 单帧仅 {frame_bytes} 字节（{ch_count} 通道，相比 V1.0 固定 96B {'节省' if saved_pct >= 0 else '增加'} {abs(saved_pct)}% RAM）\n"
         f" * 静态内存预算：环形缓冲 {ram_kb} KB + Checkpoint {ckpt_kb} KB（V1.0 同窗口主缓冲需 {v1_kb} KB）\n"
         f"{warn}"
@@ -299,6 +356,7 @@ def generate_v2_snippet(channels: List[Dict[str, Any]], sample_rate_hz: int, win
         f"    uint8_t manual_trig;\n"
         f"    uint8_t state_mode;\n"
         f"    double integral, prev_err, prev_target, filtered_target, prev_d, last_out;\n"
+        f"    double user_mem[8];\n"
         f"    uint32_t algo_tick;\n"
         f"}} MandomV2Signals_t;\n\n"
         f"#if !MANDOM_ENABLE\n"
@@ -315,16 +373,46 @@ def generate_v2_snippet(channels: List[Dict[str, Any]], sample_rate_hz: int, win
         + "\n".join(ch_lines) + "\n};\n\n"
         f"static uint8_t g_mandom_v2_buf[{total_frames}u * MANDOM_V2_SAMPLE_BYTES({ch_count}u)];\n"
         f"static MandomCheckpoint_t g_v2_ckpts[{ckpt_cap}u];\n"
+        f"static MandomCheckpoint_t g_v2_ckpts_export[{ckpt_cap}u];\n"
         f"static uint32_t g_v2_ckpt_write = 0u, g_v2_ckpt_count = 0u, g_v2_tick_div = 0u;\n"
         f"static uint8_t g_v2_tx_buf[MANDOM_PKT_OVERHEAD + MANDOM_PKT_MAX_PAYLOAD];\n"
         f"static MandomSchemaBox_t g_schema_box;\n"
         f"static MandomExporter_t g_v2_exporter;\n"
         f"static uint8_t g_v2_export_started = 0u;\n\n"
+        f"/* 按故障优先级完整映射 fault_flags -> MandomTriggerReason_t（仅记录型位如积分饱和不误触发冻结） */\n"
+        f"static MandomTriggerReason_t map_fault_to_reason(uint16_t fault, uint8_t manual_trig)\n{{\n"
+        f"    if (fault & MANDOM_FAULT_24V_OFF)      return MANDOM_TRIG_POWER_CUTOFF;\n"
+        f"    if (fault & MANDOM_FAULT_BUFFER_LOW)   return MANDOM_TRIG_POWER_BUFFER;\n"
+        f"    if (fault & MANDOM_FAULT_OVERCURRENT)  return MANDOM_TRIG_OVERCURRENT;\n"
+        f"    if (fault & MANDOM_FAULT_VISION_JUMP)  return MANDOM_TRIG_VISION_JUMP;\n"
+        f"    if (fault & MANDOM_FAULT_OSC_DETECTED) return MANDOM_TRIG_GYRO_SPIKE;\n"
+        f"    if (fault & MANDOM_FAULT_VISION_DROP)  return MANDOM_TRIG_VISION_JUMP;\n"
+        f"    if (manual_trig || (fault & MANDOM_FAULT_USER_MARK)) return MANDOM_TRIG_MANUAL;\n"
+        f"    return MANDOM_TRIG_NONE;\n"
+        f"}}\n\n"
+        f"static uint32_t collect_valid_ckpts_v2(void)\n{{\n"
+        f"    if (g_schema_box.count == 0u || g_v2_ckpt_count == 0u) return 0u;\n"
+        f"    uint32_t oldest_idx = (g_schema_box.count < g_schema_box.capacity) ? 0u : g_schema_box.write_idx;\n"
+        f"    uint32_t newest_idx = (oldest_idx + g_schema_box.count - 1u) % g_schema_box.capacity;\n"
+        f"    uint32_t ts_min = 0u, ts_max = 0u;\n"
+        f"    memcpy(&ts_min, g_schema_box.raw_buffer + (size_t)oldest_idx * g_schema_box.sample_bytes, 4u);\n"
+        f"    memcpy(&ts_max, g_schema_box.raw_buffer + (size_t)newest_idx * g_schema_box.sample_bytes, 4u);\n"
+        f"    uint32_t c_old = (g_v2_ckpt_count < {ckpt_cap}u) ? 0u : g_v2_ckpt_write;\n"
+        f"    uint32_t out_n = 0u;\n"
+        f"    for (uint32_t i = 0u; i < g_v2_ckpt_count; ++i) {{\n"
+        f"        const MandomCheckpoint_t *ck = &g_v2_ckpts[(c_old + i) % {ckpt_cap}u];\n"
+        f"        int in_win = (ts_min <= ts_max)\n"
+        f"            ? (ck->timestamp_us >= ts_min && ck->timestamp_us <= ts_max)\n"
+        f"            : (ck->timestamp_us >= ts_min || ck->timestamp_us <= ts_max);\n"
+        f"        if (in_win) g_v2_ckpts_export[out_n++] = *ck;\n"
+        f"    }}\n"
+        f"    return out_n;\n"
+        f"}}\n\n"
         f"void Mandom_V2_UserInit(void)\n{{\n"
         f"    MandomSchema_Init(&g_schema_box, g_channels, {ch_count}u,\n"
         f"                      g_mandom_v2_buf, sizeof(g_mandom_v2_buf),\n"
         f"                      {total_frames}u, {post_frames}u, {sample_rate_hz}u,\n"
-        f"                      MANDOM_ROBOT_GENERIC, \"{scene_name}\");\n"
+        f"                      MANDOM_ROBOT_GENERIC, \"{safe_scene}\");\n"
         f"    MandomExportConfig_t cfg = MandomExport_DefaultConfig();\n"
         f"    MandomExport_Init(&g_v2_exporter, g_v2_tx_buf, sizeof(g_v2_tx_buf), MandomPort_AsyncSend, NULL, &cfg);\n"
         f"    g_v2_ckpt_write = 0u; g_v2_ckpt_count = 0u; g_v2_tick_div = 0u; g_v2_export_started = 0u;\n"
@@ -341,36 +429,36 @@ def generate_v2_snippet(channels: List[Dict[str, Any]], sample_rate_hz: int, win
         f"        ck.integral = sig->integral; ck.prev_err = sig->prev_err;\n"
         f"        ck.prev_target = sig->prev_target; ck.filtered_target = sig->filtered_target;\n"
         f"        ck.prev_d = sig->prev_d; ck.last_out = sig->last_out;\n"
+        f"        memcpy(ck.user_mem, sig->user_mem, sizeof(ck.user_mem));\n"
         f"        g_v2_ckpts[g_v2_ckpt_write] = ck;\n"
         f"        g_v2_ckpt_write = (g_v2_ckpt_write + 1u) % {ckpt_cap}u;\n"
         f"        if (g_v2_ckpt_count < {ckpt_cap}u) g_v2_ckpt_count++;\n"
         f"    }}\n"
         f"    uint16_t fault = sig->fault_flags;\n"
-        f"    MandomTriggerReason_t trig_reason = (fault != 0u) ? MANDOM_TRIG_OVERCURRENT : MANDOM_TRIG_NONE;\n"
-        f"    if (sig->manual_trig) {{\n"
-        f"        fault |= MANDOM_FAULT_USER_MARK;\n"
-        f"        if (trig_reason == MANDOM_TRIG_NONE) trig_reason = MANDOM_TRIG_MANUAL;\n"
-        f"    }}\n"
+        f"    if (sig->manual_trig) fault |= MANDOM_FAULT_USER_MARK;\n"
+        f"    MandomTriggerReason_t trig_reason = map_fault_to_reason(fault, sig->manual_trig);\n"
         f"    MandomSchema_PushAndTrigger(&g_schema_box, ts_us, sig->values, fault, trig_reason);\n"
         f"}}\n\n"
         f"void Mandom_V2_BackgroundPoll(void)\n{{\n"
         f"    uint32_t now = MandomPort_GetMillis();\n"
         f"    if (MandomSchema_IsFrozen(&g_schema_box) && !g_v2_export_started) {{\n"
-        f"        if (MandomExport_StartV2(&g_v2_exporter, &g_schema_box, g_v2_ckpts, g_v2_ckpt_count, now) == 0) {{\n"
+        f"        uint32_t valid_ck = collect_valid_ckpts_v2();\n"
+        f"        if (MandomExport_StartV2(&g_v2_exporter, &g_schema_box, g_v2_ckpts_export, valid_ck, now) == 0) {{\n"
         f"            g_v2_export_started = 1u;\n"
         f"        }}\n"
         f"    }}\n"
         f"    MandomExportState_t st = MandomExport_Poll(&g_v2_exporter, now);\n"
         f"    if (st == MANDOM_EXP_DONE) {{\n"
         f"        if (MandomExport_ResetV2IfConfirmed(&g_v2_exporter, &g_schema_box) == 0) {{\n"
-        f"            g_v2_ckpt_write = 0u; g_v2_ckpt_count = 0u; g_v2_export_started = 0u;\n"
+        f"            g_v2_ckpt_write = 0u; g_v2_ckpt_count = 0u; g_v2_tick_div = 0u; g_v2_export_started = 0u;\n"
         f"        }}\n"
         f"    }}\n"
         f"    /* 导出失败时保留冻结数据，调用 Mandom_V2_RetryExport() 重试 */\n"
         f"}}\n\n"
         f"void Mandom_V2_RetryExport(void)\n{{\n"
         f"    if (MandomSchema_IsFrozen(&g_schema_box) && g_v2_exporter.state == MANDOM_EXP_FAILED) {{\n"
-        f"        g_v2_export_started = (MandomExport_StartV2(&g_v2_exporter, &g_schema_box, g_v2_ckpts, g_v2_ckpt_count, MandomPort_GetMillis()) == 0) ? 1u : 0u;\n"
+        f"        uint32_t valid_ck = collect_valid_ckpts_v2();\n"
+        f"        g_v2_export_started = (MandomExport_StartV2(&g_v2_exporter, &g_schema_box, g_v2_ckpts_export, valid_ck, MandomPort_GetMillis()) == 0) ? 1u : 0u;\n"
         f"    }}\n"
         f"}}\n"
         f"void Mandom_V2_OnTxComplete(void) {{ MandomExport_OnTxComplete(&g_v2_exporter, MandomPort_GetMillis()); }}\n"
@@ -567,12 +655,12 @@ class MandomHandler(BaseHTTPRequestHandler):
                 hdr, frms = decode_mandom(raw)
                 uid = f"upload_{uuid.uuid4().hex[:8]}"
                 rec_fork = max(10, min(len(frms) - 2, hdr.trigger_index - int(hdr.sample_rate_hz * 0.5)))
-                # 严格区分已知内置案例文件名/场景与未绑定自定义日志，禁止静默套用不匹配的示例参数并声称可信！
+                # 彻底移除文件名/场景名猜测：仅按文件内容 SHA256 指纹精确匹配已知基线（改名不影响基线！）
+                raw_sha = hashlib.sha256(raw).hexdigest()
                 matched_sid = None
                 for k_sid, k_meta in SAMPLE_METADATA.items():
-                    if filename == k_meta["filename"] or (
-                        hdr.scene_name and hdr.scene_name in k_meta["title"]
-                    ):
+                    kp = SAMPLES_DIR / k_meta["filename"]
+                    if kp.exists() and hashlib.sha256(kp.read_bytes()).hexdigest() == raw_sha:
                         matched_sid = k_sid
                         break
 
@@ -581,12 +669,15 @@ class MandomHandler(BaseHTTPRequestHandler):
                 )
                 base_meta = SAMPLE_METADATA[fallback_id]
                 is_bound = matched_sid is not None
-                warn_prefix = "" if is_bound else "⚠️【未绑定算法/参数基线】自定义导入日志尚未绑定固件版本与参数快照；请先确认控制代码、通道映射及参数后再解读对比结论！"
+                binding_mode = "content_sha256" if is_bound else "unbound_view_only"
+                warn_prefix = "" if is_bound else "⚠️【未绑定算法/参数基线】该文件尚未绑定工程配置（SHA256 未匹配已知基线），当前默认进入数据查看模式；请先确认控制代码、通道映射与参数快照后再进行验证！"
                 meta = {
                     "id": uid,
                     "filename": filename,
+                    "content_sha256": raw_sha[:16],
+                    "binding_mode": binding_mode,
                     "title": f"已导入: {hdr.scene_name or filename}",
-                    "subtitle": f"{hdr.sample_rate_hz}Hz · {len(frms)} 帧 · CRC16 校验通过 · {'已匹配基线' if is_bound else '待绑定配置'}",
+                    "subtitle": f"{hdr.sample_rate_hz}Hz · {len(frms)} 帧 · CRC16 校验通过 · {'指纹已绑定' if is_bound else '仅查看/待绑定'}",
                     "robot_type": hdr.robot_type,
                     "recommended_fork": rec_fork,
                     "algo_file": base_meta["algo_file"],
