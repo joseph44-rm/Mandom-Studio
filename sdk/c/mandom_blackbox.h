@@ -19,6 +19,31 @@
 extern "C" {
 #endif
 
+/**
+ * @brief 编译期总开关（默认为 1）
+ * 正式比赛若 F407 等主控 RAM 极度紧张，只需定义 -DMANDOM_ENABLE=0（或在包含前定义 #define MANDOM_ENABLE 0），
+ * 即可在不删除业务代码的前提下实现零 RAM / 零 CPU 开销。
+ */
+#ifndef MANDOM_ENABLE
+#define MANDOM_ENABLE 1
+#endif
+
+/**
+ * @brief 可覆写的临界区保护宏（用于中断与低优先级后台任务并发访问时的状态保护）
+ * 示例（FreeRTOS）：
+ *   #define MANDOM_ENTER_CRITICAL() taskENTER_CRITICAL()
+ *   #define MANDOM_EXIT_CRITICAL()  taskEXIT_CRITICAL()
+ * 示例（裸机 STM32）：
+ *   #define MANDOM_ENTER_CRITICAL() uint32_t _mandom_primask = __get_PRIMASK(); __disable_irq()
+ *   #define MANDOM_EXIT_CRITICAL()  __set_PRIMASK(_mandom_primask)
+ */
+#ifndef MANDOM_ENTER_CRITICAL
+#define MANDOM_ENTER_CRITICAL() do { } while (0)
+#endif
+#ifndef MANDOM_EXIT_CRITICAL
+#define MANDOM_EXIT_CRITICAL()  do { } while (0)
+#endif
+
 #define MANDOM_MAGIC_0 'M'
 #define MANDOM_MAGIC_1 'N'
 #define MANDOM_MAGIC_2 'D'
@@ -168,12 +193,22 @@ void Mandom_Trigger(MandomBlackbox_t *bb, MandomTriggerReason_t reason);
 void Mandom_Reset(MandomBlackbox_t *bb);
 
 /**
+ * @brief 查询黑匣子是否已完成冻结等待导出（供低优先级后台任务安全轮询）
+ */
+static inline int Mandom_IsFrozen(const MandomBlackbox_t *bb)
+{
+    return (bb && bb->state == MANDOM_STATE_FROZEN) ? 1 : 0;
+}
+
+/**
  * @brief 计算标准 CRC16-CCITT（多项式 0x1021，初值 0xFFFF）
  */
 uint16_t Mandom_CRC16(const uint8_t *data, size_t len);
 
 /**
  * @brief 将当前黑匣子窗口按时间正序导出为完整 .mandom 二进制流（含 64B 头 + N*96B 帧 + 4B 尾校验）
+ * @warning 严禁在 1kHz 高频控制任务/中断内直接调用本函数（CRC 计算与串口/USB 发送会阻塞实时控制）；
+ *          请仅在机器人停稳、低优先级后台任务或调试导出命令中调用。
  * @return 成功返回写入总字节数；失败返回 -1
  */
 int32_t Mandom_ExportStream(const MandomBlackbox_t *bb, MandomWriteFn_t write_fn, void *user_ctx);

@@ -74,8 +74,14 @@ def generate_stm32_snippet(robot_type: int, sample_rate_hz: int, window_sec: int
         3: "if (fabsf(frm.rate) > 12.0f) {\n        frm.fault_flags |= MANDOM_FAULT_OSC_DETECTED;\n        Mandom_Trigger(&g_blackbox, MANDOM_TRIG_GYRO_SPIKE);\n    }",
     }.get(robot_type, "if (abs(frm.motor_current) >= 15000) {\n        Mandom_Trigger(&g_blackbox, MANDOM_TRIG_OVERCURRENT);\n    }")
 
+    ram_warning = ""
+    if ram_kb > 100.0:
+        ram_warning = " * ⚠️ 注意：超过 100KB，STM32F407（C板）可能 RAM 不足！F407 建议改用 250Hz×2s，或定义 MANDOM_ENABLE=0 正式赛关闭。\n"
     return f"""/* 自动生成：Mandom-Studio STM32 黑匣子接入代码
  * 预计静态 RAM 占用：{ram_kb} KB（{sample_rate_hz}Hz × {window_sec}s = {total_frames} 帧，单帧 96B）
+{ram_warning} * 安全规范：
+ *   1. g_mandom_buf 必须为 static 全局数组（禁止放函数栈内，防止爆栈 HardFault）；
+ *   2. 严禁在 1kHz 控制任务内调用 Mandom_ExportStream()，请在停稳后的低优先级任务中异步导出。
  */
 #include "mandom_blackbox.h"
 #include <math.h>

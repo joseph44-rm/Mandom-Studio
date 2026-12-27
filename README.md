@@ -1,5 +1,10 @@
 # Mandom-Studio（曼达姆）—— 物理世界的 6 秒“Ctrl+Z”与时空调试器
 
+![License](https://img.shields.io/badge/license-MIT-blue.svg)
+![C99](https://img.shields.io/badge/SDK-C99%20%7C%20Zero--Malloc-22d3a6.svg)
+![RoboMaster](https://img.shields.io/badge/Target-RoboMaster%20%2F%20Robocon-f5c451.svg)
+![Python](https://img.shields.io/badge/Studio-Python%203.10%2B%20Stdlib-38bdf8.svg)
+
 > **替身灵感**：来自《JOJO 的奇妙冒险：第七部 飙马野郎（Steel Ball Run）》中林可·罗德艾根的替身 **Mandom（男人的世界）**——让时间倒流 6 秒，在保留全部真实记忆（传感器与环境扰动）的前提下重新抉择，改写最终结果。
 
 **Mandom** 是一套专为 **RoboMaster（机甲大师）** 与 **Robocon** 等嵌入式机器人竞赛设计的**开源轻量级黑匣子 + 时空回放与平行宇宙推演工作台**。
@@ -76,6 +81,32 @@ Mandom-Studio/
    - 拖动底部时间轴观察 3D 姿态、波形与故障标红点；
    - 在右侧编辑 C 代码或调整 PID / 功率参数，选择**开环影子重演**或**闭环平行宇宙推演**，点击**【开始时间倒流推演】**；
    - 观察绿色预测曲线是否成功在 0.5 秒内稳住！
+
+---
+
+## 性能开销、工程风险与避坑清单
+
+在真实 RoboMaster / Robocon 车上接入前，请务必了解以下硬件边界与规范（SDK 已内建对应防护宏）：
+
+### 1. 运行时开销账本（单帧定长 96 字节）
+
+| 主控芯片 | 建议配置 | 静态 RAM 占用 | 1kHz CPU 占用 | 说明 |
+| :--- | :--- | :--- | :--- | :--- |
+| **STM32F407（C板，~192KB RAM）** | `250Hz × 2s`（500 帧） | **46.9 KB** | `< 0.2%` | 最稳妥；**切勿**直接开 `1000Hz × 5s`（468.8KB 会爆 RAM） |
+| **STM32F407（C板）** | `500Hz × 2s`（1000 帧） | **93.8 KB** | `< 0.2%` | 需结合工程剩余 SRAM 评估 |
+| **STM32H723 / H743（564KB+）** | `1000Hz × 3s`（3000 帧） | **281.3 KB** | `< 0.05%` | 建议放入 AXI SRAM，极度充裕 |
+| **STM32H723 / H743** | `500Hz × 5s`（2500 帧） | **234.4 KB** | `< 0.05%` | 性价比最高 |
+
+### 2. 已内置的风险防护机制
+* **零风险编译期开关（`MANDOM_ENABLE`）**：正式比赛若某台 F407 车 RAM 吃紧，只需在编译选项添加 `-DMANDOM_ENABLE=0`，即可在不改动业务代码的前提下实现**零 RAM、零 CPU 开销**。
+* **并发临界区保护钩子**：支持覆写 `MANDOM_ENTER_CRITICAL()` 与 `MANDOM_EXIT_CRITICAL()`（如映射为 FreeRTOS 的 `taskENTER_CRITICAL()` / `taskEXIT_CRITICAL()` 或裸机关中断），避免中断写入与低优先级导出产生竞态。
+* **非阻塞冻结查询**：使用 `Mandom_IsFrozen(&g_blackbox)` 在后台任务安全轮询导出时机。
+
+### 3. 使用禁忌与能力边界（必读）
+1. **严禁在 1kHz 实时控制任务/中断里调用 `Mandom_ExportStream()`**：导出时需计算整包 CRC16 并走 USB CDC/串口发送，会阻塞实时控制。请仅在**停稳后、低优先级后台任务或调试指令触发时**导出。
+2. **严禁将 `MandomFrame_t` 大数组开在函数栈内**：必须使用 `static` 全局静态存储，否则直接栈溢出 HardFault。
+3. **闭环平行宇宙的适用边界**：系统辨识 + RK4 对低维干净动力学（云台单轴、底盘 60J 功率缓冲、达妙 MIT 关节）精度极高；但对于高速多车碰撞、严重打滑弹飞等强非线性工况，请优先使用**开环影子重演**分析控制输出与逻辑缺陷，并结合真车验证。
+4. **本地热编译安全提示**：PC 端 `Mandom-Studio` 会调用本地 GCC 编译并通过 `ctypes` 加载你编辑的 C 代码，属于**本地可信调试工具**，请勿直接将其 HTTP 端口暴露到公网。
 
 ---
 

@@ -10,6 +10,34 @@
 typedef char mandom_check_hdr_size[(sizeof(MandomFileHeader_t) == MANDOM_HEADER_SIZE) ? 1 : -1];
 typedef char mandom_check_frm_size[(sizeof(MandomFrame_t) == MANDOM_FRAME_SIZE) ? 1 : -1];
 
+#if !MANDOM_ENABLE
+
+int Mandom_Init(MandomBlackbox_t *bb,
+                MandomFrame_t *backing_buffer,
+                uint32_t capacity_frames,
+                uint32_t post_trigger_frames,
+                uint16_t sample_rate_hz,
+                MandomRobotType_t robot_type,
+                const char *scene_name)
+{
+    (void)bb; (void)backing_buffer; (void)capacity_frames;
+    (void)post_trigger_frames; (void)sample_rate_hz;
+    (void)robot_type; (void)scene_name;
+    return 0;
+}
+
+void Mandom_Reset(MandomBlackbox_t *bb) { (void)bb; }
+void Mandom_Trigger(MandomBlackbox_t *bb, MandomTriggerReason_t reason) { (void)bb; (void)reason; }
+int Mandom_PushFrame(MandomBlackbox_t *bb, const MandomFrame_t *frame) { (void)bb; (void)frame; return 0; }
+uint16_t Mandom_CRC16(const uint8_t *data, size_t len) { (void)data; (void)len; return 0u; }
+int32_t Mandom_ExportStream(const MandomBlackbox_t *bb, MandomWriteFn_t write_fn, void *user_ctx)
+{
+    (void)bb; (void)write_fn; (void)user_ctx;
+    return 0;
+}
+
+#else
+
 int Mandom_Init(MandomBlackbox_t *bb,
                 MandomFrame_t *backing_buffer,
                 uint32_t capacity_frames,
@@ -48,6 +76,7 @@ void Mandom_Reset(MandomBlackbox_t *bb)
     if (!bb) {
         return;
     }
+    MANDOM_ENTER_CRITICAL();
     bb->write_idx       = 0u;
     bb->count           = 0u;
     bb->post_remaining  = 0u;
@@ -55,11 +84,17 @@ void Mandom_Reset(MandomBlackbox_t *bb)
     bb->total_pushed    = 0u;
     bb->trigger_reason  = (uint8_t)MANDOM_TRIG_NONE;
     bb->state           = MANDOM_STATE_RECORDING;
+    MANDOM_EXIT_CRITICAL();
 }
 
 void Mandom_Trigger(MandomBlackbox_t *bb, MandomTriggerReason_t reason)
 {
-    if (!bb || bb->state != MANDOM_STATE_RECORDING) {
+    if (!bb) {
+        return;
+    }
+    MANDOM_ENTER_CRITICAL();
+    if (bb->state != MANDOM_STATE_RECORDING) {
+        MANDOM_EXIT_CRITICAL();
         return;
     }
     bb->trigger_reason  = (uint8_t)reason;
@@ -71,6 +106,7 @@ void Mandom_Trigger(MandomBlackbox_t *bb, MandomTriggerReason_t reason)
         bb->post_remaining = bb->post_frames_cfg;
         bb->state          = MANDOM_STATE_POST_CAPTURE;
     }
+    MANDOM_EXIT_CRITICAL();
 }
 
 int Mandom_PushFrame(MandomBlackbox_t *bb, const MandomFrame_t *frame)
@@ -78,7 +114,9 @@ int Mandom_PushFrame(MandomBlackbox_t *bb, const MandomFrame_t *frame)
     if (!bb || !frame || !bb->buffer) {
         return -1;
     }
+    MANDOM_ENTER_CRITICAL();
     if (bb->state == MANDOM_STATE_FROZEN) {
+        MANDOM_EXIT_CRITICAL();
         return -1;
     }
 
@@ -95,9 +133,11 @@ int Mandom_PushFrame(MandomBlackbox_t *bb, const MandomFrame_t *frame)
         }
         if (bb->post_remaining == 0u) {
             bb->state = MANDOM_STATE_FROZEN;
+            MANDOM_EXIT_CRITICAL();
             return 1;
         }
     }
+    MANDOM_EXIT_CRITICAL();
     return 0;
 }
 
@@ -138,12 +178,21 @@ int32_t Mandom_ExportStream(const MandomBlackbox_t *bb, MandomWriteFn_t write_fn
         return -1;
     }
 
-    uint32_t oldest_idx = (bb->count < bb->capacity) ? 0u : bb->write_idx;
-    uint32_t oldest_abs = bb->total_pushed - bb->count;
+    MANDOM_ENTER_CRITICAL();
+    uint32_t count_snap   = bb->count;
+    uint32_t cap_snap     = bb->capacity;
+    uint32_t write_snap   = bb->write_idx;
+    uint32_t total_snap   = bb->total_pushed;
+    uint32_t trig_abs     = bb->trigger_abs_pos;
+    uint8_t  trig_reason  = bb->trigger_reason;
+    MANDOM_EXIT_CRITICAL();
+
+    uint32_t oldest_idx = (count_snap < cap_snap) ? 0u : write_snap;
+    uint32_t oldest_abs = (total_snap >= count_snap) ? (total_snap - count_snap) : 0u;
     uint32_t trig_idx   = 0u;
-    if (bb->trigger_reason != (uint8_t)MANDOM_TRIG_NONE && bb->trigger_abs_pos >= oldest_abs) {
-        uint32_t rel = bb->trigger_abs_pos - oldest_abs;
-        trig_idx = (rel < bb->count) ? rel : (bb->count - 1u);
+    if (trig_reason != (uint8_t)MANDOM_TRIG_NONE && trig_abs >= oldest_abs) {
+        uint32_t rel = trig_abs - oldest_abs;
+        trig_idx = (rel < count_snap) ? rel : (count_snap - 1u);
     }
 
     MandomFileHeader_t hdr;
@@ -155,9 +204,9 @@ int32_t Mandom_ExportStream(const MandomBlackbox_t *bb, MandomWriteFn_t write_fn
     hdr.version        = MANDOM_PROTOCOL_VERSION;
     hdr.frame_size     = MANDOM_FRAME_SIZE;
     hdr.robot_type     = bb->robot_type;
-    hdr.trigger_reason = bb->trigger_reason;
+    hdr.trigger_reason = trig_reason;
     hdr.sample_rate_hz = bb->sample_rate_hz;
-    hdr.frame_count    = bb->count;
+    hdr.frame_count    = count_snap;
     hdr.trigger_index  = trig_idx;
     memcpy(hdr.scene_name, bb->scene_name, sizeof(hdr.scene_name));
 
@@ -168,8 +217,8 @@ int32_t Mandom_ExportStream(const MandomBlackbox_t *bb, MandomWriteFn_t write_fn
     }
 
     int32_t total_bytes = (int32_t)sizeof(hdr);
-    for (uint32_t i = 0; i < bb->count; ++i) {
-        uint32_t idx = (oldest_idx + i) % bb->capacity;
+    for (uint32_t i = 0; i < count_snap; ++i) {
+        uint32_t idx = (oldest_idx + i) % cap_snap;
         const MandomFrame_t *frm = &bb->buffer[idx];
         crc = crc16_update(crc, (const uint8_t *)frm, sizeof(*frm));
         if (write_fn(frm, sizeof(*frm), user_ctx) != 0) {
@@ -189,3 +238,5 @@ int32_t Mandom_ExportStream(const MandomBlackbox_t *bb, MandomWriteFn_t write_fn
     total_bytes += 4;
     return total_bytes;
 }
+
+#endif /* MANDOM_ENABLE */

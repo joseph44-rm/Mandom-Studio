@@ -130,7 +130,10 @@
     const name = $("gen-name").value || "Mandom-Robot";
     const frames = hz * sec;
     const ramKb = ((frames * 96) / 1024).toFixed(1);
-    $("gen-ram-hint").textContent = `静态缓冲区估算：${frames} 帧 × 96B ≈ ${ramKb} KB RAM（无 malloc，中断安全）`;
+    const warn = parseFloat(ramKb) > 100
+      ? " ⚠️ 超过 100KB，F407 建议降采样/缩窗口（如 250Hz×2s）；H7 请放 AXI SRAM。"
+      : " ✅ 适合 F407 / H7 等主流电控主控。";
+    $("gen-ram-hint").textContent = `静态缓冲区估算：${frames} 帧 × 96B ≈ ${ramKb} KB RAM（无 malloc，中断安全）。${warn}`;
     const res = await fetch(`/api/snippet?type=${encodeURIComponent(t)}&hz=${hz}&sec=${sec}&name=${encodeURIComponent(name)}`);
     const data = await res.json();
     if (data.ok) $("gen-code-out").textContent = data.code;
