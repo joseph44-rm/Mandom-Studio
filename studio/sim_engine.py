@@ -96,23 +96,28 @@ def analyze_timestamps(
         raw_prev = int(frames[i - 1].timestamp_us)
         raw_cur = int(frames[i].timestamp_us)
         diff = raw_cur - raw_prev
+        in_slice = (start_index < i < end_index)
         if diff < -(UINT32_MOD // 2):
             # 识别为 uint32 微秒计数器自然溢出回绕（约 71.5 分钟一次）
             wrap_offset += UINT32_MOD
-            wrap_count += 1
+            if in_slice:
+                wrap_count += 1
             diff += UINT32_MOD
         elif diff < 0:
-            backward_count += 1
+            if in_slice:
+                backward_count += 1
         elif diff == 0:
-            duplicate_count += 1
+            if in_slice:
+                duplicate_count += 1
 
         unwrapped.append(raw_cur + wrap_offset)
         if diff > 0:
             dt_s = diff / 1_000_000.0
-            if dt_s > 0.2:
-                gap_count += 1
-            if dt_s > nominal_dt * 1.5:
-                est_dropped += max(0, int(round(dt_s / max(1e-6, nominal_dt))) - 1)
+            if in_slice:
+                if dt_s > 0.2:
+                    gap_count += 1
+                if dt_s > nominal_dt * 1.5:
+                    est_dropped += max(0, int(round(dt_s / max(1e-6, nominal_dt))) - 1)
             dts_all.append(dt_s)
         else:
             dts_all.append(0.0)
@@ -186,8 +191,22 @@ def identify_plant(
     ts_info = analyze_timestamps(frames, dt)
     dts = ts_info["dts"]
 
-    # 优先选取分叉点之前的有效激励帧（排除 24V 断电帧与异常断层）
-    end_fit = max(25, min(fork_index + 1, n - 1))
+    # 严格禁止未来数据泄漏：模型辨识【只能】使用分叉点 fork_index 之前的数据！
+    end_fit = max(0, min(fork_index, n - 1))
+    if end_fit < 30:
+        return {
+            "a": def_a,
+            "b": def_b,
+            "c": def_c,
+            "r2": 0.0,
+            "dist": [0.0] * n,
+            "power_model": dict(default_pm),
+            "label": f"分叉点前数据不足（仅 {end_fit} 帧 < 30 帧），禁止使用未来数据辨识，已切换为先验模型",
+            "identifiable": False,
+            "fit_end_index": end_fit,
+            "equiv_inertia": round(1.0 / def_a, 4),
+            "equiv_damping": round(def_b / def_a, 4),
+        }
     s_uu = s_uw = s_u1 = 0.0
     s_ww = s_w1 = s_11 = 0.0
     s_ua = s_wa = s_1a = 0.0
@@ -298,6 +317,7 @@ def identify_plant(
         "power_model": power_model,
         "label": label,
         "identifiable": identifiable,
+        "fit_end_index": end_fit,
         "equiv_inertia": round(1.0 / a, 4),
         "equiv_damping": round(b / a, 4),
     }
@@ -524,35 +544,47 @@ def _find_nearest_checkpoint(
     frames: List[MandomFrame],
     target_idx: int,
     checkpoints: Optional[List[MandomCheckpoint]],
+    nominal_dt: float = 0.001,
 ) -> Tuple[Optional[int], Optional[MandomCheckpoint]]:
     """
-    查找时间戳 <= frames[target_idx].timestamp_us 的最近有效 Checkpoint 及其对应帧索引。
-    （快照语义固定为 pre_step：保存调用 algo.step(frame[ck_idx]) 之前的控制器状态。）
+    使用回绕展开后的 uint32 时间戳查找窗口内（>= frames[0] 且 <= frames[target_idx]）
+    最近的 pre_step Checkpoint；拒绝窗口外的过期快照（防止误判高可信度！）。
     """
     if not checkpoints or not frames:
         return None, None
-    target_ts = frames[target_idx].timestamp_us
+    ts_info = analyze_timestamps(frames, nominal_dt)
+    unwrapped = ts_info["unwrapped_us"]
+    win_start = unwrapped[0]
+    target_ts = unwrapped[target_idx]
+
+    # 将 checkpoint 时间戳对齐到同一回绕周期展开域
+    def unwrap_ck_ts(raw_ts: int) -> int:
+        cand = raw_ts
+        if cand < win_start - (UINT32_MOD // 2):
+            cand += UINT32_MOD
+        return cand
+
     best_ck: Optional[MandomCheckpoint] = None
+    best_ck_ts = -1
     for ck in checkpoints:
-        if ck.timestamp_us <= target_ts:
-            if best_ck is None or ck.timestamp_us >= best_ck.timestamp_us:
+        cts = unwrap_ck_ts(ck.timestamp_us)
+        if win_start <= cts <= target_ts:
+            if cts >= best_ck_ts:
+                best_ck_ts = cts
                 best_ck = ck
     if best_ck is None:
         return None, None
 
-    # 找到与 best_ck.timestamp_us 最匹配的帧下标（且不超过 target_idx）
+    # 严格匹配对应帧时间戳（允许最大 ±1us 取整误差，禁止把“时间相近但不同帧”当作精确快照！）
     best_idx = 0
-    best_diff = abs(frames[0].timestamp_us - best_ck.timestamp_us)
+    best_diff = abs(unwrapped[0] - best_ck_ts)
     for idx in range(target_idx + 1):
-        d = abs(frames[idx].timestamp_us - best_ck.timestamp_us)
+        d = abs(unwrapped[idx] - best_ck_ts)
         if d < best_diff:
             best_diff = d
             best_idx = idx
-    # 若快照时间戳距离最近帧超过 2 个采样周期，则视作无法精确对齐
-    if len(frames) >= 2:
-        step_us = max(1, frames[1].timestamp_us - frames[0].timestamp_us)
-        if best_diff > step_us * 2:
-            return None, None
+    if best_diff > 1:
+        return None, None
     return best_idx, best_ck
 
 
@@ -662,7 +694,8 @@ def _prepare_controller_state(
         if use_checkpoint and checkpoints:
             for ck in checkpoints:
                 if ck.timestamp_us <= target_ts:
-                    if abs(target_ts - ck.timestamp_us) <= step_us // 2 + 1:
+                    # 严格要求时间戳精确对齐（允许 <= 1us），禁止把相近快照误当作精确快照！
+                    if abs(target_ts - ck.timestamp_us) <= 1:
                         exact_ck = ck
                     elif earlier_ck is None or ck.timestamp_us > earlier_ck.timestamp_us:
                         earlier_ck = ck
@@ -713,7 +746,7 @@ def _prepare_controller_state(
     # 3. 完整日志内选定起点（默认）：寻找 <= target_index 的最近有效快照并预热过渡帧
     ck_idx, ck = (None, None)
     if use_checkpoint:
-        ck_idx, ck = _find_nearest_checkpoint(frames, target_index, checkpoints)
+        ck_idx, ck = _find_nearest_checkpoint(frames, target_index, checkpoints, nominal_dt)
 
     restored_mode: Optional[int] = None
     if ck_idx is not None and ck is not None:
@@ -835,6 +868,9 @@ def check_replay_consistency(
     safety_cutoff_frames = 0
     has_pipeline_fields = False
 
+    # 识别是否真实记录了 PID 分量（V2.0 自定义通道若未记录 P/I/D，则标记为 None 不参与评价！）
+    has_pid_terms = any(f.custom_values is None for f in frames[start_index:end_index])
+
     for k in range(start_index, end_index):
         f = frames[k]
         if f.aux1 != 0.0 or f.aux2 != 0.0 or f.aux3 != 0.0 or f.aux4 != 0.0:
@@ -865,9 +901,10 @@ def check_replay_consistency(
         err_cmd = algo_out.cmd_out - f.cmd_out
         abs_err = abs(err_cmd)
         cmd_sq += err_cmd * err_cmd
-        p_sq += (algo_out.p_term - f.p_term) ** 2
-        i_sq += (algo_out.i_term - f.i_term) ** 2
-        d_sq += (algo_out.d_term - f.d_term) ** 2
+        if has_pid_terms:
+            p_sq += (algo_out.p_term - f.p_term) ** 2
+            i_sq += (algo_out.i_term - f.i_term) ** 2
+            d_sq += (algo_out.d_term - f.d_term) ** 2
         if abs_err > cmd_max:
             cmd_max = abs_err
         if abs(f.cmd_out) > peak_ref:
@@ -880,14 +917,14 @@ def check_replay_consistency(
 
     cnt = max(1, end_index - start_index)
     cmd_rmse = math.sqrt(cmd_sq / cnt)
-    p_rmse = math.sqrt(p_sq / cnt)
-    i_rmse = math.sqrt(i_sq / cnt)
-    d_rmse = math.sqrt(d_sq / cnt)
+    p_rmse: Optional[float] = round(math.sqrt(p_sq / cnt), 4) if has_pid_terms else None
+    i_rmse: Optional[float] = round(math.sqrt(i_sq / cnt), 4) if has_pid_terms else None
+    d_rmse: Optional[float] = round(math.sqrt(d_sq / cnt), 4) if has_pid_terms else None
     rel_pct = (cmd_rmse / max(1e-6, peak_ref)) * 100.0 if peak_ref > 1e-6 else 0.0
     full_scale_pct = (cmd_max / max(1e-6, prof["full_scale"])) * 100.0
     dt_anomaly = bool(ts_info["dt_mismatch"] or ts_info["gap_count"] > 0 or ts_info["backward_count"] > 0 or ts_info["duplicate_count"] > 0)
 
-    # 根因诊断
+    # 根因诊断（仅对实际已记录的字段做误差归因！）
     reasons: List[str] = []
     if state_info["source"] == "missing_bridge_frames":
         reasons.append(f"日志已截断，虽存在更早快照但缺少 {state_info['missing_bridge_frames']} 个过渡帧")
@@ -896,12 +933,15 @@ def check_replay_consistency(
     reasons.extend(ts_info["issues"])
     if sustained_max >= int(prof["sustained_frames"]):
         reasons.append(f"存在持续性输出偏差（连续 {sustained_max} 帧超过 {prof['sustained_err']}）")
-    if i_rmse > prof["abs_rmse"] and i_rmse >= max(p_rmse, d_rmse) * 0.5:
-        reasons.append(f"PID 积分项存在显著偏差（I项 RMSE={i_rmse:.3f}）")
-    if d_rmse > prof["abs_rmse"]:
-        reasons.append(f"微分滤波历史存在偏差（D项 RMSE={d_rmse:.3f}）")
-    if p_rmse > prof["abs_rmse"]:
-        reasons.append(f"比例/斜坡规划状态存在偏差（P项 RMSE={p_rmse:.3f}）")
+    if has_pid_terms:
+        if i_rmse is not None and i_rmse > prof["abs_rmse"] and i_rmse >= max(p_rmse or 0.0, d_rmse or 0.0) * 0.5:
+            reasons.append(f"PID 积分项存在显著偏差（I项 RMSE={i_rmse:.3f}）")
+        if d_rmse is not None and d_rmse > prof["abs_rmse"]:
+            reasons.append(f"微分滤波历史存在偏差（D项 RMSE={d_rmse:.3f}）")
+        if p_rmse is not None and p_rmse > prof["abs_rmse"]:
+            reasons.append(f"比例/斜坡规划状态存在偏差（P项 RMSE={p_rmse:.3f}）")
+    else:
+        reasons.append("V2 自定义通道未记录 P/I/D 分量，已按【未记录】跳过分项误差评价")
 
     if (
         cmd_rmse <= prof["abs_rmse"]
@@ -938,9 +978,10 @@ def check_replay_consistency(
         "end_t_ms": round(ts_info["unwrapped_us"][end_index - 1] / 1000.0, 2),
         "cmd_rmse": round(cmd_rmse, 4),
         "cmd_max_err": round(cmd_max, 4),
-        "p_rmse": round(p_rmse, 4),
-        "i_rmse": round(i_rmse, 4),
-        "d_rmse": round(d_rmse, 4),
+        "p_rmse": p_rmse,
+        "i_rmse": i_rmse,
+        "d_rmse": d_rmse,
+        "has_pid_terms": has_pid_terms,
         "rel_pct": round(rel_pct, 3),
         "full_scale_pct": round(full_scale_pct, 3),
         "sustained_err_frames": sustained_max,
