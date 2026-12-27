@@ -10,8 +10,9 @@ __pycache__/
 *.pyc
 .pytest_cache/
 
-# 沙盒热编译临时目录
+# 沙盒热编译临时目录与测试输出
 studio/.sandbox_build/
+tests/*.mandom
 
 # IDE 与系统文件
 .vscode/
