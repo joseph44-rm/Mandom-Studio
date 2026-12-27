@@ -49,9 +49,9 @@ MANDOM_EXPORT void Mandom_AlgoStep(const MandomAlgoInput_t *in,
         double min_j  = (param->aux[2] > 0.5) ? param->aux[2] : 12.0;
         double buf    = in->buffer_energy;
 
-        /* 估算当前输出下的预测功率 P_est = k_t * |I * w| + k2 * I^2 + P_idle */
-        double w_rad = in->measure * 10.0; /* 等效轮电机角速度映射 */
-        double p_est = 0.00018 * fabs(raw_cmd * w_rad) + 0.00000045 * raw_cmd * raw_cmd + 8.0;
+        /* 估算当前输出下的预测功率 P_est = k_t * |I * w| + k2 * I^2 + P_idle（对齐 RM 四轮总功耗量级） */
+        double w_rad = fabs(in->measure) * 10.0; /* 等效轮电机角速度映射 */
+        double p_est = 0.00032 * fabs(raw_cmd * w_rad) + 0.00000095 * raw_cmd * raw_cmd + 10.0;
         double p_allow = in->power_limit;
 
         if (buf < warn_j) {
