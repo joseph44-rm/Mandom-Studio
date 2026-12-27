@@ -1,0 +1,185 @@
+/**
+ * @file mandom_blackbox.h
+ * @brief Mandom 车端嵌入式 C99 极简黑匣子头文件（无动态内存分配，可直接用于 STM32 / FreeRTOS）
+ *
+ * 设计目标：
+ * 1. 零 malloc，由用户传入静态环形缓冲数组（可放置于 STM32H7 AXI SRAM 或 F4 CCM/SRAM）；
+ * 2. 单帧固定 96 字节紧凑小端序结构体，1kHz 下仅占 96KB/s，拷贝耗时极低；
+ * 3. 支持“异常自动触发冻结”：触发后继续录满设定后置帧数（如前4秒+后1秒），随后自动锁定只读，
+ *    通过 USB CDC / 串口 / SD 卡导出为标准 .mandom 文件。
+ */
+
+#ifndef MANDOM_BLACKBOX_H
+#define MANDOM_BLACKBOX_H
+
+#include <stdint.h>
+#include <stddef.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define MANDOM_MAGIC_0 'M'
+#define MANDOM_MAGIC_1 'N'
+#define MANDOM_MAGIC_2 'D'
+#define MANDOM_MAGIC_3 'M'
+#define MANDOM_PROTOCOL_VERSION 0x0100u
+#define MANDOM_FRAME_SIZE       96u
+#define MANDOM_HEADER_SIZE      64u
+
+/** 机器人/子系统动力学模板类型 */
+typedef enum {
+    MANDOM_ROBOT_GENERIC       = 0, /**< 通用自定义场景 */
+    MANDOM_ROBOT_GIMBAL_1AXIS  = 1, /**< 云台单轴旋转系统（Yaw/Pitch） */
+    MANDOM_ROBOT_CHASSIS_POWER = 2, /**< 全向/麦轮底盘与 60J 缓冲能量系统 */
+    MANDOM_ROBOT_JOINT_MIT     = 3  /**< 达妙 DM 系列关节 MIT 力位混合系统 */
+} MandomRobotType_t;
+
+/** 黑匣子触发冻结原因 */
+typedef enum {
+    MANDOM_TRIG_NONE           = 0,
+    MANDOM_TRIG_MANUAL         = 1, /**< 操作手拨杆手动抓拍 */
+    MANDOM_TRIG_OVERCURRENT    = 2, /**< 电机堵转/过流异常 */
+    MANDOM_TRIG_GYRO_SPIKE     = 3, /**< 陀螺仪角速度异常阶跃/撞击 */
+    MANDOM_TRIG_POWER_BUFFER   = 4, /**< 裁判系统 60J 缓冲能量跌破危险阈值 */
+    MANDOM_TRIG_POWER_CUTOFF   = 5, /**< 裁判系统 24V 供电被强行切断 */
+    MANDOM_TRIG_VISION_JUMP    = 6  /**< 视觉目标异常大阶跃或长时丢帧 */
+} MandomTriggerReason_t;
+
+/** 单帧异常标志位（可按位或组合，用于在工作台时间轴自动标红） */
+enum {
+    MANDOM_FAULT_NONE          = 0u,
+    MANDOM_FAULT_OVERCURRENT   = (1u << 0), /**< 电机电流触及满幅限幅 */
+    MANDOM_FAULT_I_SATURATED   = (1u << 1), /**< PID 积分项饱和 */
+    MANDOM_FAULT_VISION_DROP   = (1u << 2), /**< 视觉丢帧超过阈值 */
+    MANDOM_FAULT_VISION_JUMP   = (1u << 3), /**< 视觉目标瞬间大幅跳变 */
+    MANDOM_FAULT_BUFFER_LOW    = (1u << 4), /**< 底盘缓冲能量低于安全线 */
+    MANDOM_FAULT_24V_OFF       = (1u << 5), /**< 裁判系统 24V 输出被关闭 */
+    MANDOM_FAULT_OSC_DETECTED  = (1u << 6), /**< 检测到剧烈震荡发散 */
+    MANDOM_FAULT_USER_MARK     = (1u << 7)  /**< 用户手动打点标记 */
+};
+
+/** 触发器工作状态 */
+typedef enum {
+    MANDOM_STATE_RECORDING     = 0, /**< 正常环形覆盖录制中 */
+    MANDOM_STATE_POST_CAPTURE  = 1, /**< 已触发异常，正在补录后置窗口（如事后 1 秒） */
+    MANDOM_STATE_FROZEN        = 2  /**< 已完全冻结锁定，等待导出并解锁 */
+} MandomRecorderState_t;
+
+#if defined(__GNUC__) || defined(__clang__)
+#define MANDOM_PACKED __attribute__((packed))
+#else
+#define MANDOM_PACKED
+#endif
+
+#pragma pack(push, 1)
+
+/** 64 字节文件头 */
+typedef struct MANDOM_PACKED {
+    char     magic[4];         /**< "MNDM" */
+    uint16_t version;          /**< 0x0100 */
+    uint16_t frame_size;       /**< 96 */
+    uint8_t  robot_type;       /**< MandomRobotType_t */
+    uint8_t  trigger_reason;   /**< MandomTriggerReason_t */
+    uint16_t sample_rate_hz;   /**< 采样频率，例如 1000 */
+    uint32_t frame_count;      /**< 导出的帧总数 */
+    uint32_t trigger_index;    /**< 触发点所在帧下标 */
+    uint32_t reserved_crc;     /**< 头预留/校验扩展 */
+    char     scene_name[40];   /**< UTF-8 场景名，不足补 0 */
+} MandomFileHeader_t;
+
+/** 96 字节单帧时空记录 */
+typedef struct MANDOM_PACKED {
+    uint32_t timestamp_us;      /**< 微秒时间戳 */
+    float    target;            /**< 目标给定值 */
+    float    measure;           /**< 实际测量反馈 */
+    float    rate;              /**< 速率/角速度反馈 */
+    float    cmd_out;           /**< 控制器总输出 */
+    float    p_term;            /**< P 分量 */
+    float    i_term;            /**< I 分量或前馈 */
+    float    d_term;            /**< D 分量 */
+    int16_t  motor_raw_angle;   /**< 电机机械角度 0~8191 */
+    int16_t  motor_rpm;         /**< 电机转速 RPM */
+    int16_t  motor_current;     /**< 电机实际转矩电流 */
+    uint8_t  motor_temp;        /**< 电机温度（℃） */
+    uint8_t  power_24v_mask;    /**< 24V 输出状态掩码：bit0云台 bit1底盘 bit2发射 */
+    float    ref_power_limit;   /**< 裁判系统底盘功率上限 (W) */
+    float    ref_power_actual;  /**< 裁判系统实时底盘功率 (W) */
+    float    ref_buffer_energy; /**< 裁判系统缓冲能量 (0~60J) */
+    uint16_t ref_heat;          /**< 枪口实时热量 */
+    uint16_t ref_heat_limit;    /**< 枪口热量上限 */
+    float    vision_target;     /**< 视觉下发原始目标 */
+    uint16_t vision_age_ms;     /**< 视觉数据年龄 (ms) */
+    uint8_t  vision_valid;      /**< 视觉有效标志 0/1 */
+    uint8_t  ctrl_mode;         /**< 控制模式枚举 */
+    int16_t  rc_ch[4];          /**< 遥控器 4 通道 (-660~660) */
+    uint16_t vt13_key_mask;     /**< 图传链路 0x0304 按键位掩码 */
+    uint16_t fault_flags;       /**< 故障标志位 */
+    float    aux[5];            /**< 5 个自定义扩展浮点通道 */
+} MandomFrame_t;
+
+#pragma pack(pop)
+
+/** 黑匣子实例句柄 */
+typedef struct {
+    MandomFrame_t        *buffer;          /**< 用户提供的静态帧数组 */
+    uint32_t              capacity;        /**< 环形缓冲区总容量（帧数） */
+    uint32_t              write_idx;       /**< 下一次写入索引 */
+    uint32_t              count;           /**< 当前已写入的有效帧数（<= capacity） */
+    uint32_t              post_frames_cfg; /**< 触发后继续补录的帧数 */
+    uint32_t              post_remaining;  /**< 触发后剩余待补录帧数 */
+    uint32_t              trigger_abs_pos; /**< 触发瞬间累计写入序号 */
+    uint32_t              total_pushed;    /**< 自解锁以来累计推入帧数 */
+    uint16_t              sample_rate_hz;  /**< 采样率 Hz */
+    uint8_t               robot_type;      /**< 车型模板 */
+    uint8_t               trigger_reason;  /**< 触发原因 */
+    MandomRecorderState_t state;           /**< 当前状态机 */
+    char                  scene_name[40];  /**< 场景名 */
+} MandomBlackbox_t;
+
+/** 导出流式回调函数：用于通过串口 DMA / USB CDC / 文件系统写出数据 */
+typedef int (*MandomWriteFn_t)(const void *data, size_t len, void *user_ctx);
+
+/**
+ * @brief 初始化黑匣子实例（不分配堆内存）
+ */
+int Mandom_Init(MandomBlackbox_t *bb,
+                MandomFrame_t *backing_buffer,
+                uint32_t capacity_frames,
+                uint32_t post_trigger_frames,
+                uint16_t sample_rate_hz,
+                MandomRobotType_t robot_type,
+                const char *scene_name);
+
+/**
+ * @brief 向环形缓冲区推入一帧控制数据（建议在 1kHz 控制环末尾调用）
+ * @return 0=正常录制，1=触发后冻结完成，-1=已锁定（需导出并 Reset 后继续录）
+ */
+int Mandom_PushFrame(MandomBlackbox_t *bb, const MandomFrame_t *frame);
+
+/**
+ * @brief 触发异常冻结（不会立刻丢弃后续数据，而是继续补录 post_trigger_frames 帧后锁定）
+ */
+void Mandom_Trigger(MandomBlackbox_t *bb, MandomTriggerReason_t reason);
+
+/**
+ * @brief 解锁并清空黑匣子，重新开始环形录制
+ */
+void Mandom_Reset(MandomBlackbox_t *bb);
+
+/**
+ * @brief 计算标准 CRC16-CCITT（多项式 0x1021，初值 0xFFFF）
+ */
+uint16_t Mandom_CRC16(const uint8_t *data, size_t len);
+
+/**
+ * @brief 将当前黑匣子窗口按时间正序导出为完整 .mandom 二进制流（含 64B 头 + N*96B 帧 + 4B 尾校验）
+ * @return 成功返回写入总字节数；失败返回 -1
+ */
+int32_t Mandom_ExportStream(const MandomBlackbox_t *bb, MandomWriteFn_t write_fn, void *user_ctx);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* MANDOM_BLACKBOX_H */
