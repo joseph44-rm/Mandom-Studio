@@ -58,6 +58,16 @@ int MandomSchema_PushSample(MandomSchemaBox_t *sb, uint32_t timestamp_us, const 
     return 0;
 }
 
+int MandomSchema_PushAndTrigger(MandomSchemaBox_t *sb,
+                                uint32_t timestamp_us,
+                                const float *values,
+                                uint16_t fault_flags,
+                                MandomTriggerReason_t reason)
+{
+    (void)sb; (void)timestamp_us; (void)values; (void)fault_flags; (void)reason;
+    return 0;
+}
+
 void MandomSchema_Trigger(MandomSchemaBox_t *sb, MandomTriggerReason_t reason) { (void)sb; (void)reason; }
 void MandomSchema_Reset(MandomSchemaBox_t *sb) { (void)sb; }
 int32_t MandomSchema_ExportStream(const MandomSchemaBox_t *sb, MandomWriteFn_t write_fn, void *user_ctx)
@@ -155,10 +165,11 @@ void MandomSchema_Trigger(MandomSchemaBox_t *sb, MandomTriggerReason_t reason)
     MANDOM_EXIT_CRITICAL();
 }
 
-int MandomSchema_PushSample(MandomSchemaBox_t *sb,
-                            uint32_t timestamp_us,
-                            const float *values,
-                            uint16_t fault_flags)
+int MandomSchema_PushAndTrigger(MandomSchemaBox_t *sb,
+                                uint32_t timestamp_us,
+                                const float *values,
+                                uint16_t fault_flags,
+                                MandomTriggerReason_t reason)
 {
     if (!sb || !values || !sb->raw_buffer) {
         return -1;
@@ -169,6 +180,7 @@ int MandomSchema_PushSample(MandomSchemaBox_t *sb,
         return -1;
     }
 
+    /* 1. 先写入当前采样及全部故障标志 */
     uint8_t *slot = sb->raw_buffer + (size_t)sb->write_idx * (size_t)sb->sample_bytes;
     memcpy(slot, &timestamp_us, sizeof(uint32_t));
     memcpy(slot + 4u, values, (size_t)sb->channel_count * sizeof(float));
@@ -180,6 +192,7 @@ int MandomSchema_PushSample(MandomSchemaBox_t *sb,
     }
     sb->total_pushed++;
 
+    /* 2. 已在补录窗口时保留首次触发原因与位置，仅推进倒计时 */
     if (sb->state == MANDOM_STATE_POST_CAPTURE) {
         if (sb->post_remaining > 0u) {
             sb->post_remaining--;
@@ -189,9 +202,32 @@ int MandomSchema_PushSample(MandomSchemaBox_t *sb,
             MANDOM_EXIT_CRITICAL();
             return 1;
         }
+        MANDOM_EXIT_CRITICAL();
+        return 0;
+    }
+
+    /* 3. 首次触发指向刚写入的本帧；零补录时本帧已落盘再冻结 */
+    if (reason != MANDOM_TRIG_NONE) {
+        sb->trigger_reason  = (uint8_t)reason;
+        sb->trigger_abs_pos = sb->total_pushed - 1u;
+        if (sb->post_frames_cfg == 0u) {
+            sb->state = MANDOM_STATE_FROZEN;
+            MANDOM_EXIT_CRITICAL();
+            return 1;
+        }
+        sb->post_remaining = sb->post_frames_cfg;
+        sb->state          = MANDOM_STATE_POST_CAPTURE;
     }
     MANDOM_EXIT_CRITICAL();
     return 0;
+}
+
+int MandomSchema_PushSample(MandomSchemaBox_t *sb,
+                            uint32_t timestamp_us,
+                            const float *values,
+                            uint16_t fault_flags)
+{
+    return MandomSchema_PushAndTrigger(sb, timestamp_us, values, fault_flags, MANDOM_TRIG_NONE);
 }
 
 int32_t MandomSchema_ExportStream(const MandomSchemaBox_t *sb, MandomWriteFn_t write_fn, void *user_ctx)

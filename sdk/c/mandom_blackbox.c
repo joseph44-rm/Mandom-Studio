@@ -30,6 +30,14 @@ int Mandom_Init(MandomBlackbox_t *bb,
 void Mandom_Reset(MandomBlackbox_t *bb) { (void)bb; }
 void Mandom_Trigger(MandomBlackbox_t *bb, MandomTriggerReason_t reason) { (void)bb; (void)reason; }
 int Mandom_PushFrame(MandomBlackbox_t *bb, const MandomFrame_t *frame) { (void)bb; (void)frame; return 0; }
+int Mandom_PushAndTrigger(MandomBlackbox_t *bb,
+                          const MandomFrame_t *frame,
+                          uint16_t extra_fault_flags,
+                          MandomTriggerReason_t reason)
+{
+    (void)bb; (void)frame; (void)extra_fault_flags; (void)reason;
+    return 0;
+}
 uint16_t Mandom_CRC16(const uint8_t *data, size_t len) { (void)data; (void)len; return 0u; }
 int32_t Mandom_ExportStream(const MandomBlackbox_t *bb, MandomWriteFn_t write_fn, void *user_ctx)
 {
@@ -119,7 +127,10 @@ void Mandom_Trigger(MandomBlackbox_t *bb, MandomTriggerReason_t reason)
     MANDOM_EXIT_CRITICAL();
 }
 
-int Mandom_PushFrame(MandomBlackbox_t *bb, const MandomFrame_t *frame)
+int Mandom_PushAndTrigger(MandomBlackbox_t *bb,
+                          const MandomFrame_t *frame,
+                          uint16_t extra_fault_flags,
+                          MandomTriggerReason_t reason)
 {
     if (!bb || !frame || !bb->buffer) {
         return -1;
@@ -130,13 +141,17 @@ int Mandom_PushFrame(MandomBlackbox_t *bb, const MandomFrame_t *frame)
         return -1;
     }
 
-    bb->buffer[bb->write_idx] = *frame;
+    /* 1. 先保存当前帧，合并全部并发故障标志位 */
+    MandomFrame_t copy = *frame;
+    copy.fault_flags |= extra_fault_flags;
+    bb->buffer[bb->write_idx] = copy;
     bb->write_idx = (bb->write_idx + 1u) % bb->capacity;
     if (bb->count < bb->capacity) {
         bb->count++;
     }
     bb->total_pushed++;
 
+    /* 2. 若已在补录窗口，保留首次触发原因与位置，仅推进补录倒计时 */
     if (bb->state == MANDOM_STATE_POST_CAPTURE) {
         if (bb->post_remaining > 0u) {
             bb->post_remaining--;
@@ -146,9 +161,29 @@ int Mandom_PushFrame(MandomBlackbox_t *bb, const MandomFrame_t *frame)
             MANDOM_EXIT_CRITICAL();
             return 1;
         }
+        MANDOM_EXIT_CRITICAL();
+        return 0;
+    }
+
+    /* 3. 若本帧携带首次触发原因，则精确指向刚写入的本帧并启动冻结/补录 */
+    if (reason != MANDOM_TRIG_NONE) {
+        bb->trigger_reason  = (uint8_t)reason;
+        bb->trigger_abs_pos = bb->total_pushed - 1u;
+        if (bb->post_frames_cfg == 0u) {
+            bb->state = MANDOM_STATE_FROZEN;
+            MANDOM_EXIT_CRITICAL();
+            return 1;
+        }
+        bb->post_remaining = bb->post_frames_cfg;
+        bb->state          = MANDOM_STATE_POST_CAPTURE;
     }
     MANDOM_EXIT_CRITICAL();
     return 0;
+}
+
+int Mandom_PushFrame(MandomBlackbox_t *bb, const MandomFrame_t *frame)
+{
+    return Mandom_PushAndTrigger(bb, frame, 0u, MANDOM_TRIG_NONE);
 }
 
 uint16_t Mandom_CRC16(const uint8_t *data, size_t len)

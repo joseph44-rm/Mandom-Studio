@@ -117,12 +117,26 @@ int MandomSchema_Init(MandomSchemaBox_t *sb,
 
 /**
  * @brief 推入一条自定义通道采样（values 数组长度须等于 channel_count）
+ * @note 若与 MandomSchema_Trigger() 分开调用，必须先 Push 再 Trigger；推荐改用 MandomSchema_PushAndTrigger()。
  */
 int MandomSchema_PushSample(MandomSchemaBox_t *sb,
                             uint32_t timestamp_us,
                             const float *values,
                             uint16_t fault_flags);
 
+/**
+ * @brief 原子操作：先保存带全部故障位的当前 V2 采样，再按首次原因触发冻结/补录
+ * @return 0=继续录制/补录，1=本次调用完成冻结，-1=已冻结或参数无效
+ */
+int MandomSchema_PushAndTrigger(MandomSchemaBox_t *sb,
+                                uint32_t timestamp_us,
+                                const float *values,
+                                uint16_t fault_flags,
+                                MandomTriggerReason_t reason);
+
+/**
+ * @brief 触发异常冻结（指向最近一次已写入帧，保留首次触发原因）
+ */
 void MandomSchema_Trigger(MandomSchemaBox_t *sb, MandomTriggerReason_t reason);
 void MandomSchema_Reset(MandomSchemaBox_t *sb);
 

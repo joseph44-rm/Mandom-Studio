@@ -225,12 +225,31 @@ int Mandom_Init(MandomBlackbox_t *bb,
 
 /**
  * @brief 向环形缓冲区推入一帧控制数据（建议在 1kHz 控制环末尾调用）
+ * @note 若与 Mandom_Trigger() 分开调用，必须先调用 Mandom_PushFrame() 再调用 Mandom_Trigger()，
+ *       或直接优先使用原子接口 Mandom_PushAndTrigger() 以避免触发下标偏移与零补录丢帧。
  * @return 0=正常录制，1=触发后冻结完成，-1=已锁定（需导出并 Reset 后继续录）
  */
 int Mandom_PushFrame(MandomBlackbox_t *bb, const MandomFrame_t *frame);
 
 /**
- * @brief 触发异常冻结（不会立刻丢弃后续数据，而是继续补录 post_trigger_frames 帧后锁定）
+ * @brief 原子操作：先写入带全部故障标志的当前帧，再触发冻结（强烈推荐）
+ *
+ * 规则：
+ * 1. 先将 frame（叠加 extra_fault_flags 全部故障位）写入当前槽位；
+ * 2. 若 reason != MANDOM_TRIG_NONE 且当前处于 RECORDING，则锁定本次为首次触发原因并精确指向刚写入的本帧；
+ * 3. 若已处于 POST_CAPTURE，保留首次触发原因与触发下标不被覆盖，同时继续记录本帧故障位并推进补录倒计时；
+ * 4. 若 post_trigger_frames == 0，本帧被完整写入后再进入 FROZEN 并返回 1（绝不丢失故障帧）。
+ *
+ * @return 0=继续录制/补录，1=本次调用完成冻结，-1=黑匣子已冻结或参数无效
+ */
+int Mandom_PushAndTrigger(MandomBlackbox_t *bb,
+                          const MandomFrame_t *frame,
+                          uint16_t extra_fault_flags,
+                          MandomTriggerReason_t reason);
+
+/**
+ * @brief 触发异常冻结（标记对象为【最近一次已写入帧】，仅保留首次触发原因）
+ * @warning 请务必在 Mandom_PushFrame() 之后调用本函数；推荐改用 Mandom_PushAndTrigger()。
  */
 void Mandom_Trigger(MandomBlackbox_t *bb, MandomTriggerReason_t reason);
 

@@ -69,10 +69,10 @@ def generate_stm32_snippet(robot_type: int, sample_rate_hz: int, window_sec: int
         3: "MANDOM_ROBOT_JOINT_MIT",
     }.get(robot_type, "MANDOM_ROBOT_GENERIC")
     trig_cond = {
-        1: "if (fabsf(frm.rate) > 320.0f || abs(frm.motor_current) >= 16000) {\n        frm.fault_flags |= MANDOM_FAULT_OSC_DETECTED;\n        Mandom_Trigger(&g_blackbox, MANDOM_TRIG_GYRO_SPIKE);\n    }",
-        2: "if (frm.ref_buffer_energy < 15.0f) {\n        frm.fault_flags |= MANDOM_FAULT_BUFFER_LOW;\n        Mandom_Trigger(&g_blackbox, MANDOM_TRIG_POWER_BUFFER);\n    }\n    if ((frm.power_24v_mask & 0x02u) == 0u) {\n        frm.fault_flags |= MANDOM_FAULT_24V_OFF;\n        Mandom_Trigger(&g_blackbox, MANDOM_TRIG_POWER_CUTOFF);\n    }",
-        3: "if (fabsf(frm.rate) > 12.0f) {\n        frm.fault_flags |= MANDOM_FAULT_OSC_DETECTED;\n        Mandom_Trigger(&g_blackbox, MANDOM_TRIG_GYRO_SPIKE);\n    }",
-    }.get(robot_type, "if (abs(frm.motor_current) >= 15000) {\n        Mandom_Trigger(&g_blackbox, MANDOM_TRIG_OVERCURRENT);\n    }")
+        1: "if (fabsf(frm.rate) > 320.0f) {\n        frm.fault_flags |= MANDOM_FAULT_OSC_DETECTED;\n        if (trig_reason == MANDOM_TRIG_NONE) trig_reason = MANDOM_TRIG_GYRO_SPIKE;\n    }\n    if (abs(frm.motor_current) >= 16000) {\n        frm.fault_flags |= MANDOM_FAULT_OVERCURRENT;\n        if (trig_reason == MANDOM_TRIG_NONE) trig_reason = MANDOM_TRIG_OVERCURRENT;\n    }",
+        2: "if (frm.ref_buffer_energy < 15.0f) {\n        frm.fault_flags |= MANDOM_FAULT_BUFFER_LOW;\n        if (trig_reason == MANDOM_TRIG_NONE) trig_reason = MANDOM_TRIG_POWER_BUFFER;\n    }\n    if ((frm.power_24v_mask & 0x02u) == 0u) {\n        frm.fault_flags |= MANDOM_FAULT_24V_OFF;\n        if (trig_reason == MANDOM_TRIG_NONE) trig_reason = MANDOM_TRIG_POWER_CUTOFF;\n    }",
+        3: "if (fabsf(frm.rate) > 12.0f) {\n        frm.fault_flags |= MANDOM_FAULT_OSC_DETECTED;\n        if (trig_reason == MANDOM_TRIG_NONE) trig_reason = MANDOM_TRIG_GYRO_SPIKE;\n    }",
+    }.get(robot_type, "if (abs(frm.motor_current) >= 15000) {\n        frm.fault_flags |= MANDOM_FAULT_OVERCURRENT;\n        if (trig_reason == MANDOM_TRIG_NONE) trig_reason = MANDOM_TRIG_OVERCURRENT;\n    }")
 
     ram_warning = ""
     if ram_kb > 100.0:
@@ -123,10 +123,11 @@ void Mandom_UserTick(void)
     frm.vision_valid      = vision.valid;
     frm.power_24v_mask    = referee.power_24v_mask;
 
-    /* 异常自动冻结触发条件 */
+    /* 异常标志全部保留，首次触发原因通过原子接口 Mandom_PushAndTrigger 写入后精确触发 */
+    MandomTriggerReason_t trig_reason = MANDOM_TRIG_NONE;
     {trig_cond}
 
-    Mandom_PushFrame(&g_blackbox, &frm);
+    Mandom_PushAndTrigger(&g_blackbox, &frm, frm.fault_flags, trig_reason);
 }}
 """
 
@@ -195,7 +196,9 @@ def generate_v2_snippet(channels: List[Dict[str, Any]], sample_rate_hz: int, win
         f"    float vals[{ch_count}];\n"
         + "\n".join(val_lines) + "\n"
         f"    uint16_t fault = 0u;\n"
-        f"    MandomSchema_PushSample(&g_schema_box, DWT_GetMicros(), vals, fault);\n"
+        f"    MandomTriggerReason_t trig_reason = MANDOM_TRIG_NONE;\n"
+        f"    /* TODO: 并发故障按位 | 置入 fault，首次异常写入 trig_reason */\n"
+        f"    MandomSchema_PushAndTrigger(&g_schema_box, DWT_GetMicros(), vals, fault, trig_reason);\n"
         f"}}\n"
     )
 
