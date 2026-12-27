@@ -59,7 +59,16 @@ def test_c_sdk_binary_interop() -> None:
     assert hdr.trigger_index == 159
     assert frms[0].timestamp_us == 141000
     assert frms[159].fault_flags != 0
-    print(f"[PASS] C SDK <-> Python 二进制协议字节级互通校验通过: {hdr.scene_name}")
+    print(f"[PASS] C SDK V1.0 <-> Python 二进制协议字节级互通校验通过: {hdr.scene_name}")
+
+    v2_file = ROOT_DIR / "tests" / "robocon_schema_smoke.mandom"
+    assert v2_file.exists(), "缺少 V2.0 自定义通道 C SDK 自检文件"
+    vhdr, vfrms = load_mandom_file(v2_file)
+    assert vhdr.version == 0x0200 and vhdr.frame_size == 26
+    assert len(vhdr.channels) == 5
+    assert vhdr.channels[0].name == "throw_tgt" and vhdr.channels[4].unit == "MPa"
+    assert len(vfrms) == 250 and len(vfrms[0].custom_values) == 5
+    print(f"[PASS] C SDK V2.0 自定义通道 <-> Python 互通校验通过: {vhdr.scene_name} ({[c.name for c in vhdr.channels]})")
 
 
 def test_simulation_all_three_cases() -> None:
@@ -110,15 +119,26 @@ def test_http_api() -> None:
 
     st, raw = _dispatch_http("GET", "/api/info")
     info = json.loads(raw.decode("utf-8"))
-    assert st == 200 and info["ok"] and info["sample_count"] == 3 and info["app"] == "Mandom-Studio"
+    assert st == 200 and info["ok"] and info["sample_count"] == 4 and info["app"] == "Mandom-Studio"
+
+    st, raw = _dispatch_http("GET", "/api/samples")
+    samples = json.loads(raw.decode("utf-8"))
+    assert st == 200 and len(samples["samples"]) == 4
 
     st, raw = _dispatch_http("GET", "/api/snippet?type=2&hz=500&sec=3&name=底盘测试")
     snip = json.loads(raw.decode("utf-8"))
     assert st == 200 and snip["ok"] and "MANDOM_ROBOT_CHASSIS_POWER" in snip["code"] and "1500" in snip["code"]
 
-    st, raw = _dispatch_http("GET", "/api/samples")
-    samples = json.loads(raw.decode("utf-8"))
-    assert st == 200 and len(samples["samples"]) == 3
+    st, raw = _dispatch_http("POST", "/api/snippet_v2", {
+        "hz": 500, "sec": 4, "name": "Robocon抛射机构",
+        "channels": [
+            {"name": "throw_tgt", "unit": "deg", "role": 1},
+            {"name": "throw_pos", "unit": "deg", "role": 2},
+            {"name": "air_press", "unit": "MPa", "role": 6},
+        ],
+    })
+    s2 = json.loads(raw.decode("utf-8"))
+    assert st == 200 and s2["ok"] and s2["frame_bytes"] == 18 and "MandomSchema_Init" in s2["code"]
 
     st, raw = _dispatch_http("GET", "/api/sample?id=gimbal_crash")
     sample = json.loads(raw.decode("utf-8"))

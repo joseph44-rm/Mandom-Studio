@@ -22,6 +22,15 @@
     hoverIdx: -1,
     draggingTimeline: false,
     appInfo: null,
+    activeCustomCh: [],
+    genMode: "v1",
+    v2Channels: [
+      { name: "throw_tgt", unit: "deg", role: 1 },
+      { name: "throw_pos", unit: "deg", role: 2 },
+      { name: "throw_vel", unit: "deg/s", role: 3 },
+      { name: "valve_cmd", unit: "N·m", role: 4 },
+      { name: "air_press", unit: "MPa", role: 6 },
+    ],
   };
 
   const $ = (id) => document.getElementById(id);
@@ -124,11 +133,33 @@
   }
 
   async function refreshSnippet() {
-    const t = $("gen-type").value;
     const hz = parseInt($("gen-hz").value, 10);
     const sec = parseInt($("gen-sec").value, 10);
     const name = $("gen-name").value || "Mandom-Robot";
     const frames = hz * sec;
+
+    if (state.genMode === "v2") {
+      $("gen-preview-title").textContent = "生成的车端接入代码（mandom_v2_port.c）";
+      $("gen-preview-dep").textContent = "依赖 sdk/c/mandom_schema.h & .c（+ mandom_blackbox.h）";
+      const res = await fetch("/api/snippet_v2", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ channels: state.v2Channels, hz, sec, name }),
+      });
+      const data = await res.json();
+      if (data.ok) {
+        $("gen-code-out").textContent = data.code;
+        const v1Kb = ((frames * 96) / 1024).toFixed(1);
+        const saved = Math.round((1 - data.frame_bytes / 96) * 100);
+        const warn = data.ram_kb > 100 ? " ⚠️ 超过 100KB，F407 建议降采样。" : " ✅ F407 / H7 均轻松胜任。";
+        $("gen-ram-hint").textContent = `V2.0 单帧仅 ${data.frame_bytes}B：${frames} 帧 ≈ ${data.ram_kb} KB（V1.0 需 ${v1Kb} KB，${saved >= 0 ? "省 " + saved : "增 " + (-saved)}%）。${warn}`;
+      }
+      return;
+    }
+
+    $("gen-preview-title").textContent = "生成的车端接入代码（mandom_user_port.c）";
+    $("gen-preview-dep").textContent = "依赖 sdk/c/mandom_blackbox.h & .c";
+    const t = $("gen-type").value;
     const ramKb = ((frames * 96) / 1024).toFixed(1);
     const warn = parseFloat(ramKb) > 100
       ? " ⚠️ 超过 100KB，F407 建议降采样/缩窗口（如 250Hz×2s）；H7 请放 AXI SRAM。"
@@ -137,6 +168,39 @@
     const res = await fetch(`/api/snippet?type=${encodeURIComponent(t)}&hz=${hz}&sec=${sec}&name=${encodeURIComponent(name)}`);
     const data = await res.json();
     if (data.ok) $("gen-code-out").textContent = data.code;
+  }
+
+  function renderV2ChannelEditor() {
+    const list = $("v2-ch-list");
+    list.innerHTML = "";
+    const roles = [
+      [0, "普通观测"], [1, "控制目标"], [2, "主反馈"],
+      [3, "速率/角速度"], [4, "输出指令"], [5, "功率"], [6, "缓冲/气压"],
+    ];
+    state.v2Channels.forEach((ch, idx) => {
+      const row = document.createElement("div");
+      row.className = "v2-ch-row";
+      const roleOpts = roles.map(([v, l]) => `<option value="${v}" ${ch.role === v ? "selected" : ""}>${l}</option>`).join("");
+      row.innerHTML = `
+        <input type="text" maxlength="15" value="${ch.name}" placeholder="通道名" />
+        <input type="text" maxlength="7" value="${ch.unit}" placeholder="单位" />
+        <select>${roleOpts}</select>
+        <button type="button" class="v2-ch-del" title="删除">×</button>
+      `;
+      const [nameIn, unitIn] = row.querySelectorAll("input");
+      const roleSel = row.querySelector("select");
+      const delBtn = row.querySelector("button");
+      nameIn.addEventListener("input", () => { ch.name = nameIn.value; refreshSnippet(); });
+      unitIn.addEventListener("input", () => { ch.unit = unitIn.value; refreshSnippet(); });
+      roleSel.addEventListener("change", () => { ch.role = parseInt(roleSel.value, 10); refreshSnippet(); });
+      delBtn.addEventListener("click", () => {
+        if (state.v2Channels.length <= 1) return;
+        state.v2Channels.splice(idx, 1);
+        renderV2ChannelEditor();
+        refreshSnippet();
+      });
+      list.appendChild(row);
+    });
   }
 
   async function loadSample(id) {
@@ -165,8 +229,28 @@
 
     $("sample-select").value = state.samples.some((s) => s.id === data.sample_id) ? data.sample_id : "";
     $("scene-title").textContent = data.meta.title;
-    $("robot-badge").textContent = data.header.robot_type_name.split("（")[0];
+    const fmtTag = data.header.is_v2 ? `V2.0 · ${data.header.channels.length}通道 · ${data.header.frame_size}B/帧` : data.header.robot_type_name.split("（")[0];
+    $("robot-badge").textContent = fmtTag;
     $("scene-bug").textContent = data.meta.bug_summary;
+
+    // 若为 V2.0 自描述自定义通道文件，显示并默认激活“自定义通道”示波器页签
+    const customTab = $("tab-custom-channels");
+    if (data.header.is_v2 && data.header.channels && data.header.channels.length > 0) {
+      customTab.classList.remove("hidden");
+      state.activeCustomCh = data.header.channels.map((_, idx) => idx);
+      buildCustomChannelPills(data.header.channels);
+      document.querySelectorAll("#scope-tabs .tab-btn").forEach((b) => b.classList.remove("active"));
+      customTab.classList.add("active");
+      state.scopeView = "custom";
+    } else {
+      customTab.classList.add("hidden");
+      $("custom-ch-bar").classList.add("hidden");
+      state.activeCustomCh = [];
+      if (state.scopeView === "custom") {
+        state.scopeView = "tracking";
+        document.querySelectorAll("#scope-tabs .tab-btn").forEach((b) => b.classList.toggle("active", b.dataset.view === "tracking"));
+      }
+    }
     $("fix-hint").textContent = `💡 参考修复思路：${data.meta.fix_summary}`;
     $("code-filename").textContent = data.meta.algo_file || "algo.c";
     $("code-editor").value = state.code;
@@ -177,6 +261,27 @@
     renderEventChips();
     resetVerdict();
     renderAll();
+  }
+
+  function buildCustomChannelPills(channels) {
+    const bar = $("custom-ch-bar");
+    bar.innerHTML = "";
+    channels.forEach((ch, idx) => {
+      const btn = document.createElement("button");
+      btn.className = "ch-pill" + (state.activeCustomCh.includes(idx) ? " active" : "");
+      btn.innerHTML = `<span class="ch-dot" style="background:${ch.color}"></span>${ch.name}${ch.unit ? `(${ch.unit})` : ""}`;
+      btn.addEventListener("click", () => {
+        const pos = state.activeCustomCh.indexOf(idx);
+        if (pos >= 0 && state.activeCustomCh.length > 1) {
+          state.activeCustomCh.splice(pos, 1);
+        } else if (pos < 0) {
+          state.activeCustomCh.push(idx);
+        }
+        buildCustomChannelPills(channels);
+        drawScope();
+      });
+      bar.appendChild(btn);
+    });
   }
 
   function resetVerdict() {
@@ -267,6 +372,23 @@
     ["gen-type", "gen-hz", "gen-sec", "gen-name"].forEach((id) => {
       $(id).addEventListener("input", refreshSnippet);
       $(id).addEventListener("change", refreshSnippet);
+    });
+    document.querySelectorAll(".gen-mode-tabs .tab-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll(".gen-mode-tabs .tab-btn").forEach((b) => b.classList.remove("active"));
+        btn.classList.add("active");
+        state.genMode = btn.dataset.genmode;
+        $("gen-type-wrap").classList.toggle("hidden", state.genMode === "v2");
+        $("gen-v2-editor").classList.toggle("hidden", state.genMode !== "v2");
+        if (state.genMode === "v2") renderV2ChannelEditor();
+        refreshSnippet();
+      });
+    });
+    $("btn-add-ch").addEventListener("click", () => {
+      if (state.v2Channels.length >= 32) return;
+      state.v2Channels.push({ name: `ch_${state.v2Channels.length}`, unit: "", role: 0 });
+      renderV2ChannelEditor();
+      refreshSnippet();
     });
     $("btn-gen-copy").addEventListener("click", async () => {
       try {
@@ -900,6 +1022,26 @@
   function getScopeSeries() {
     const f = state.frames;
     const s = state.simResult && state.simResult.series;
+    const chBar = $("custom-ch-bar");
+    if (state.scopeView === "custom" && state.header && state.header.is_v2 && state.header.channels.length) {
+      chBar.classList.remove("hidden");
+      const list = [];
+      for (const ci of state.activeCustomCh) {
+        const ch = state.header.channels[ci];
+        if (!ch) continue;
+        list.push({
+          name: `${ch.name}${ch.unit ? `(${ch.unit})` : ""}`,
+          color: ch.color,
+          data: f.map((x) => (x.ch && x.ch[ci] !== undefined ? x.ch[ci] : 0)),
+          lw: 1.8,
+        });
+      }
+      if (s) {
+        list.push({ name: "平行宇宙主反馈", color: "#ffffff", data: s.measure, dash: [5, 3], lw: 2.0 });
+      }
+      return list;
+    }
+    chBar.classList.add("hidden");
     if (state.scopeView === "tracking") {
       const list = [
         { name: "目标", color: "#38bdf8", data: f.map((x) => x.target), dash: [4, 3] },

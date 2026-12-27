@@ -190,6 +190,7 @@
                     <button class="tab-btn" data-view="output">输出与 P/I/D</button>
                     <button class="tab-btn" data-view="power">功率与 60J 缓冲</button>
                     <button class="tab-btn" data-view="vision">速率与视觉延迟</button>
+                    <button class="tab-btn hidden" id="tab-custom-channels" data-view="custom">自定义通道</button>
                   </div>
                   <div class="legend-inline">
                     <span class="lg cyan">目标</span>
@@ -200,6 +201,7 @@
                 </div>
                 <div class="canvas-wrap">
                   <canvas id="canvas-scope"></canvas>
+                  <div id="custom-ch-bar" class="custom-ch-bar hidden"></div>
                   <div id="scope-tooltip" class="scope-tooltip hidden"></div>
                 </div>
               </div>
@@ -302,7 +304,11 @@
 
           <div class="connect-layout">
             <div class="panel form-card">
-              <label class="form-field">
+              <div class="gen-mode-tabs">
+                <button class="tab-btn active" data-genmode="v1">V1.0 RM标准(96B)</button>
+                <button class="tab-btn" data-genmode="v2">V2.0 自定义通道</button>
+              </div>
+              <label class="form-field" id="gen-type-wrap">
                 <span>车型 / 子系统模板</span>
                 <select id="gen-type" class="ctrl-input">
                   <option value="1">云台单轴旋转系统（Yaw/Pitch）</option>
@@ -313,15 +319,17 @@
               <label class="form-field">
                 <span>控制环采样率 (Hz)</span>
                 <select id="gen-hz" class="ctrl-input">
-                  <option value="500">500 Hz（推荐 STM32F407 C板）</option>
+                  <option value="250">250 Hz（F407 最稳妥）</option>
+                  <option value="500">500 Hz（推荐 STM32F407 / 通用）</option>
                   <option value="1000" selected>1000 Hz（推荐 STM32H723 / H743）</option>
                 </select>
               </label>
               <label class="form-field">
                 <span>环形冻结窗口时长 (秒)</span>
                 <select id="gen-sec" class="ctrl-input">
-                  <option value="3">3 秒（更省 RAM）</option>
-                  <option value="5" selected>5 秒（推荐标准窗口）</option>
+                  <option value="2">2 秒（超省 RAM）</option>
+                  <option value="3">3 秒（推荐 F407）</option>
+                  <option value="5" selected>5 秒（标准窗口）</option>
                   <option value="6">6 秒（Mandom 经典窗口）</option>
                 </select>
               </label>
@@ -329,14 +337,21 @@
                 <span>车名 / 场景标签</span>
                 <input id="gen-name" class="ctrl-input" type="text" value="步兵云台Yaw-1号车" />
               </label>
+              <div id="gen-v2-editor" class="hidden">
+                <div class="v2-head">
+                  <span>自定义通道列表（1~32 个）</span>
+                  <button type="button" id="btn-add-ch" class="btn btn-xs btn-green-outline">+ 添加通道</button>
+                </div>
+                <div id="v2-ch-list" class="v2-ch-list"></div>
+              </div>
               <div id="gen-ram-hint" class="fix-hint"></div>
               <button id="btn-gen-copy" class="btn btn-run-gold" style="margin-top: 8px;">复制接入代码</button>
             </div>
 
             <div class="panel code-preview-card">
               <div class="panel-header">
-                <span class="panel-title">生成的车端接入代码（mandom_user_port.c）</span>
-                <span class="muted-text">依赖 sdk/c/mandom_blackbox.h &amp; .c</span>
+                <span class="panel-title" id="gen-preview-title">生成的车端接入代码（mandom_user_port.c）</span>
+                <span class="muted-text" id="gen-preview-dep">依赖 sdk/c/mandom_blackbox.h &amp; .c</span>
               </div>
               <pre id="gen-code-out" class="code-pre"></pre>
             </div>
@@ -377,12 +392,14 @@
             </div>
 
             <div class="panel proto-card">
-              <h3>.mandom 二进制文件结构（小端序 / CRC16）</h3>
+              <h3>.mandom 二进制文件结构（V1.0 / V2.0 双格式）</h3>
               <table class="sweep-table">
                 <thead><tr><th>区块</th><th>字节数</th><th>说明</th></tr></thead>
                 <tbody>
-                  <tr><td>File Header</td><td>64 B</td><td>魔数 MNDM、版本 0x0100、车型、采样率、触发下标</td></tr>
-                  <tr><td>Frame × N</td><td>96 B / 帧</td><td>时间戳、目标/反馈/速率、PID分量、CAN、功率/缓冲、视觉与故障位</td></tr>
+                  <tr><td>V1.0 标准头+帧</td><td>64 + 96×N</td><td>固定 RM 专属全量字段（CAN/IMU/功率/视觉）</td></tr>
+                  <tr><td>V2.0 自描述头</td><td>64 B</td><td>魔数 MNDM、版本 0x0200、channel_count(1..32)</td></tr>
+                  <tr><td>V2.0 通道表</td><td>32 B × C</td><td>每通道自带 UTF-8 名称、单位、语义角色与配色</td></tr>
+                  <tr><td>V2.0 紧凑帧</td><td>(6 + 4C) B</td><td>5 通道仅 26B/帧，比 V1.0 省 73% RAM</td></tr>
                   <tr><td>File Footer</td><td>4 B</td><td>整包 CRC16-CCITT 校验值 + 预留</td></tr>
                 </tbody>
               </table>

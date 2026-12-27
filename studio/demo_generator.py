@@ -7,8 +7,11 @@ from pathlib import Path
 from typing import Dict, Any, List
 
 from blackbox_codec import (
+    MandomChannelDesc,
     MandomFrame,
     MandomHeader,
+    MANDOM_V2_VERSION,
+    encode_mandom_v2,
     save_mandom_file,
 )
 from compiler_sandbox import (
@@ -117,6 +120,36 @@ SAMPLE_METADATA: Dict[str, Dict[str, Any]] = {
             "aux": [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
         },
         "sweep_ranges": {"kp": [14, 18, 22, 26], "kd": [0.5, 1.0, 1.65, 2.3]},
+    },
+    "robocon_catapult": {
+        "id": "robocon_catapult",
+        "filename": "robocon_catapult_v2.mandom",
+        "title": "Robocon 抛射机构自定义通道（V2.0 自描述 5 通道）",
+        "subtitle": "V2.0 · 仅 26B/帧（省 73% RAM）· 任意非 RM 机构适配",
+        "robot_type": 1,
+        "recommended_fork": 1800,
+        "algo_file": "gimbal_yaw_algo.c",
+        "bug_summary": "示例演示脱离固定 96B RM 字段的 V2.0 自描述格式：文件内自带 throw_tgt(deg)、throw_pos(deg)、throw_vel(deg/s)、valve_cmd(N·m)、air_press(MPa) 五个自定义通道名与单位。2.0s 处弹射目标角阶跃至 68° 并伴随气压扰动，原版无斜坡与抗饱和导致大幅过冲回弹！",
+        "fix_summary": "开启目标斜坡规划 (aux[0]=420°/s)、抗积分饱和 (aux[1]=10°) 与微分先行 (aux[2]=1)，同时将 Kd 提高到 20.0，抛射臂平稳到位。",
+        "param_schema": [
+            {"key": "kp", "label": "比例增益 Kp", "min": 50, "max": 900, "step": 10},
+            {"key": "ki", "label": "积分增益 Ki", "min": 0, "max": 300, "step": 5},
+            {"key": "kd", "label": "微分阻尼 Kd", "min": 0, "max": 45, "step": 0.5},
+            {"key": "aux0", "label": "aux[0] 目标斜坡 (°/s)", "min": 0, "max": 600, "step": 10},
+            {"key": "aux1", "label": "aux[1] 抗饱和阈值 (°)", "min": 0, "max": 30, "step": 1},
+            {"key": "aux2", "label": "aux[2] 微分先行 (0/1)", "min": 0, "max": 1, "step": 1},
+        ],
+        "buggy_params": {
+            "kp": 480.0, "ki": 240.0, "kd": 2.6, "kf": 0.0,
+            "max_out": 15000.0, "max_i": 10000.0,
+            "aux": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        },
+        "fixed_params": {
+            "kp": 780.0, "ki": 60.0, "kd": 26.0, "kf": 12.0,
+            "max_out": 15000.0, "max_i": 3000.0,
+            "aux": [600.0, 14.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        },
+        "sweep_ranges": {"kp": [380, 480, 620, 740], "kd": [4.0, 12.0, 22.0]},
     },
 }
 
@@ -461,12 +494,105 @@ def _gen_dm4310_mit_crash() -> Path:
     return out_path
 
 
+def _gen_robocon_catapult_v2() -> Path:
+    meta = SAMPLE_METADATA["robocon_catapult"]
+    code = _load_example(meta["algo_file"])
+    algo = compile_c_algo(code)
+    param = make_param_struct(meta["buggy_params"])
+    state = MandomAlgoState()
+    algo_in = MandomAlgoInput()
+    algo_out = MandomAlgoOutput()
+
+    channels = [
+        MandomChannelDesc(name="throw_tgt", unit="deg", role=1, color_idx=0),
+        MandomChannelDesc(name="throw_pos", unit="deg", role=2, color_idx=1),
+        MandomChannelDesc(name="throw_vel", unit="deg/s", role=3, color_idx=2),
+        MandomChannelDesc(name="valve_cmd", unit="N·m", role=4, color_idx=3),
+        MandomChannelDesc(name="air_press", unit="MPa", role=6, color_idx=4),
+    ]
+
+    sr = 1000
+    dt = 1.0 / sr
+    n = 3600
+    a_true, b_true, c_true = 0.078, 4.6, 18.0
+    pos, vel, prev_pos = 0.0, 0.0, 0.0
+    trig_idx = 2220
+    timestamps: List[int] = []
+    values_matrix: List[List[float]] = []
+    faults: List[int] = []
+
+    for k in range(n):
+        t = k * dt
+        if k < 1500:
+            target = 16.0 * math.sin(2.0 * math.pi * 0.8 * t)
+        elif k < 2000:
+            target = 8.0
+        else:
+            target = 68.0
+
+        air_press = 0.72 - (0.26 * math.exp(-(k - 2020) / 260.0) if k >= 2020 else 0.0)
+        dist_acc = 420.0 * math.sin(2.0 * math.pi * 3.0 * t) if (2050 <= k < 2160) else 0.0
+
+        algo_in.dt = dt
+        algo_in.target = target
+        algo_in.measure = pos
+        algo_in.rate = vel
+        algo_in.prev_measure = prev_pos
+        algo_in.power_limit = 80.0
+        algo_in.power_actual = 20.0
+        algo_in.buffer_energy = air_press * 80.0
+        algo_in.motor_rpm = vel * 100.0
+        algo_in.vision_valid = 1.0
+        algo_in.vision_age_ms = 2.0
+        algo_in.ctrl_mode = 1.0
+        algo.step(algo_in, state, param, algo_out)
+
+        cmd = algo_out.cmd_out
+        flt = 0
+        if k == 2000:
+            flt |= (1 << 3)
+        if air_press < 0.52:
+            flt |= (1 << 4)
+        if abs(cmd) >= 14500.0:
+            flt |= (1 << 0)
+
+        timestamps.append(k * 1000)
+        values_matrix.append([target, pos, vel, cmd / 500.0, air_press])
+        faults.append(flt)
+
+        prev_pos = pos
+        acc = a_true * cmd - b_true * vel - c_true + dist_acc
+        vel += acc * dt
+        pos += vel * dt
+
+    # 注：valve_cmd 存的是 N·m，在 V2 解码后 cmd_out 为 N·m，因此这里改存等效指令确保闭环同单位一致
+    for i in range(n):
+        values_matrix[i][3] = round(values_matrix[i][3] * 500.0, 2)
+    channels[3] = MandomChannelDesc(name="valve_cmd", unit="raw", role=4, color_idx=3)
+
+    hdr = MandomHeader(
+        robot_type=1,
+        trigger_reason=4,
+        sample_rate_hz=sr,
+        frame_count=n,
+        trigger_index=trig_idx,
+        scene_name="Robocon抛射机构自定义5通道",
+        version=MANDOM_V2_VERSION,
+        channels=channels,
+    )
+    raw = encode_mandom_v2(hdr, channels, timestamps, values_matrix, faults)
+    out_path = SAMPLES_DIR / meta["filename"]
+    out_path.write_bytes(raw)
+    return out_path
+
+
 def ensure_all_samples() -> List[Path]:
     SAMPLES_DIR.mkdir(parents=True, exist_ok=True)
     return [
         _gen_gimbal_crash(),
         _gen_chassis_power_crash(),
         _gen_dm4310_mit_crash(),
+        _gen_robocon_catapult_v2(),
     ]
 
 

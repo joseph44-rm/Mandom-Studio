@@ -131,6 +131,75 @@ void Mandom_UserTick(void)
 """
 
 
+def generate_v2_snippet(channels: List[Dict[str, Any]], sample_rate_hz: int, window_sec: int, scene_name: str) -> str:
+    """生成 Mandom V2.0 自描述自定义通道 C99 接入代码（支持 Robocon / 机械臂 / 无人机等任意场景）。"""
+    clean_chs = channels[:32] or [
+        {"name": "target", "unit": "deg", "role": 1},
+        {"name": "measure", "unit": "deg", "role": 2},
+        {"name": "output", "unit": "raw", "role": 4},
+    ]
+    ch_count = len(clean_chs)
+    frame_bytes = 4 + ch_count * 4 + 2
+    total_frames = max(100, min(12000, sample_rate_hz * window_sec))
+    post_frames = max(20, total_frames // 5)
+    ram_kb = round((total_frames * frame_bytes) / 1024.0, 1)
+    v1_kb = round((total_frames * 96) / 1024.0, 1)
+    saved_pct = round((1.0 - frame_bytes / 96.0) * 100.0)
+    role_enum_map = {
+        0: "MANDOM_ROLE_GENERIC",
+        1: "MANDOM_ROLE_TARGET",
+        2: "MANDOM_ROLE_MEASURE",
+        3: "MANDOM_ROLE_RATE",
+        4: "MANDOM_ROLE_OUTPUT",
+        5: "MANDOM_ROLE_POWER",
+        6: "MANDOM_ROLE_BUFFER",
+    }
+    ch_lines = []
+    val_lines = []
+    for idx, ch in enumerate(clean_chs):
+        cname = str(ch.get("name", f"ch_{idx}"))[:15]
+        cunit = str(ch.get("unit", ""))[:7]
+        crole = role_enum_map.get(int(ch.get("role", 0)), "MANDOM_ROLE_GENERIC")
+        ch_lines.append(f'    MandomSchema_MakeChannel("{cname}", "{cunit}", {crole}, {idx % 8}),')
+        val_lines.append(f'    vals[{idx}] = /* TODO: 填入 {cname} ({cunit}) */;')
+
+    warn = ""
+    if ram_kb > 100.0:
+        warn = " * ⚠️ 注意：超过 100KB，STM32F407 建议降采样或缩短窗口。\n"
+
+    return (
+        f"/* 自动生成：Mandom V2.0 自描述自定义通道接入代码\n"
+        f" * 单帧仅 {frame_bytes} 字节（{ch_count} 通道，相比 V1.0 固定 96B {'节省' if saved_pct >= 0 else '增加'} {abs(saved_pct)}% RAM）\n"
+        f" * 预计静态 RAM 占用：{ram_kb} KB（V1.0 同窗口需 {v1_kb} KB）\n"
+        f"{warn}"
+        f" * 安全提示：请保持 static 全局数组，勿在 1kHz 控制环内调用 ExportStream。\n"
+        f" */\n"
+        f'#include "mandom_schema.h"\n\n'
+        f"static const MandomChannelDesc_t g_channels[{ch_count}] = {{\n"
+        + "\n".join(ch_lines) + "\n};\n\n"
+        f"static uint8_t g_mandom_v2_buf[{total_frames}u * MANDOM_V2_SAMPLE_BYTES({ch_count}u)];\n"
+        f"static MandomSchemaBox_t g_schema_box;\n\n"
+        f"void Mandom_V2_UserInit(void)\n{{\n"
+        f"    MandomSchema_Init(&g_schema_box,\n"
+        f"                      g_channels,\n"
+        f"                      {ch_count}u,\n"
+        f"                      g_mandom_v2_buf,\n"
+        f"                      sizeof(g_mandom_v2_buf),\n"
+        f"                      {total_frames}u,\n"
+        f"                      {post_frames}u,\n"
+        f"                      {sample_rate_hz}u,\n"
+        f"                      MANDOM_ROBOT_GENERIC,\n"
+        f'                      "{scene_name}");\n'
+        f"}}\n\n"
+        f"void Mandom_V2_UserTick(void)\n{{\n"
+        f"    float vals[{ch_count}];\n"
+        + "\n".join(val_lines) + "\n"
+        f"    uint16_t fault = 0u;\n"
+        f"    MandomSchema_PushSample(&g_schema_box, DWT_GetMicros(), vals, fault);\n"
+        f"}}\n"
+    )
+
+
 def _load_dataset(sample_id: str) -> Tuple[MandomHeader, List[MandomFrame], Dict[str, Any], str]:
     if sample_id in UPLOAD_CACHE:
         hdr, frms, meta = UPLOAD_CACHE[sample_id]
@@ -393,6 +462,21 @@ class MandomHandler(BaseHTTPRequestHandler):
                     kd_values=[float(x) for x in kd_vals],
                 )
                 self._send_json(200, {"ok": True, "ranking": ranking})
+                return
+
+            if path == "/api/snippet_v2":
+                channels = body.get("channels") or []
+                hz = int(body.get("hz", 500))
+                sec = int(body.get("sec", 5))
+                name = str(body.get("name", "自定义机构黑匣子"))
+                code = generate_v2_snippet(channels, hz, sec, name)
+                frame_bytes = 4 + max(1, min(32, len(channels))) * 4 + 2
+                self._send_json(200, {
+                    "ok": True,
+                    "frame_bytes": frame_bytes,
+                    "ram_kb": round((hz * sec * frame_bytes) / 1024.0, 1),
+                    "code": code,
+                })
                 return
 
             self._send_json(404, {"ok": False, "error": f"未知 POST 接口: {path}"})
