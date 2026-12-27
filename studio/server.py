@@ -59,81 +59,189 @@ def pick_free_port(start_port: int = DEFAULT_PORT, span: int = 30) -> int:
 
 
 def generate_stm32_snippet(robot_type: int, sample_rate_hz: int, window_sec: int, scene_name: str) -> str:
-    """根据用户选择的车型与主控参数，生成可直接粘贴进 STM32 工程的 C99 接入代码。"""
+    """生成可直接编译接入 STM32 工程的完整 V1.0 C99 模板（含零开销开关、Checkpoint 与可靠异步导出）。"""
     total_frames = max(200, min(10000, sample_rate_hz * window_sec))
     post_frames = max(50, total_frames // 5)
+    ckpt_period = max(1, sample_rate_hz // 20)  # 默认每 50ms 采集一次 pre_step Checkpoint
+    ckpt_cap = max(4, (total_frames + ckpt_period - 1) // ckpt_period + 2)
     ram_kb = round((total_frames * 96) / 1024.0, 1)
+    ckpt_kb = round((ckpt_cap * 128) / 1024.0, 1)
+    tx_bytes = 18 + 128
     type_enum = {
         1: "MANDOM_ROBOT_GIMBAL_1AXIS",
         2: "MANDOM_ROBOT_CHASSIS_POWER",
         3: "MANDOM_ROBOT_JOINT_MIT",
     }.get(robot_type, "MANDOM_ROBOT_GENERIC")
     trig_cond = {
-        1: "if (fabsf(frm.rate) > 320.0f) {\n        frm.fault_flags |= MANDOM_FAULT_OSC_DETECTED;\n        if (trig_reason == MANDOM_TRIG_NONE) trig_reason = MANDOM_TRIG_GYRO_SPIKE;\n    }\n    if (abs(frm.motor_current) >= 16000) {\n        frm.fault_flags |= MANDOM_FAULT_OVERCURRENT;\n        if (trig_reason == MANDOM_TRIG_NONE) trig_reason = MANDOM_TRIG_OVERCURRENT;\n    }",
-        2: "if (frm.ref_buffer_energy < 15.0f) {\n        frm.fault_flags |= MANDOM_FAULT_BUFFER_LOW;\n        if (trig_reason == MANDOM_TRIG_NONE) trig_reason = MANDOM_TRIG_POWER_BUFFER;\n    }\n    if ((frm.power_24v_mask & 0x02u) == 0u) {\n        frm.fault_flags |= MANDOM_FAULT_24V_OFF;\n        if (trig_reason == MANDOM_TRIG_NONE) trig_reason = MANDOM_TRIG_POWER_CUTOFF;\n    }",
-        3: "if (fabsf(frm.rate) > 12.0f) {\n        frm.fault_flags |= MANDOM_FAULT_OSC_DETECTED;\n        if (trig_reason == MANDOM_TRIG_NONE) trig_reason = MANDOM_TRIG_GYRO_SPIKE;\n    }",
-    }.get(robot_type, "if (abs(frm.motor_current) >= 15000) {\n        frm.fault_flags |= MANDOM_FAULT_OVERCURRENT;\n        if (trig_reason == MANDOM_TRIG_NONE) trig_reason = MANDOM_TRIG_OVERCURRENT;\n    }")
+        1: (
+            "if (fabsf(frm.rate) > 320.0f) {\n"
+            "        frm.fault_flags |= MANDOM_FAULT_OSC_DETECTED;\n"
+            "        if (trig_reason == MANDOM_TRIG_NONE) trig_reason = MANDOM_TRIG_GYRO_SPIKE;\n"
+            "    }\n"
+            "    if (abs(frm.motor_current) >= 16000) {\n"
+            "        frm.fault_flags |= MANDOM_FAULT_OVERCURRENT;\n"
+            "        if (trig_reason == MANDOM_TRIG_NONE) trig_reason = MANDOM_TRIG_OVERCURRENT;\n"
+            "    }"
+        ),
+        2: (
+            "if (frm.ref_buffer_energy < 15.0f) {\n"
+            "        frm.fault_flags |= MANDOM_FAULT_BUFFER_LOW;\n"
+            "        if (trig_reason == MANDOM_TRIG_NONE) trig_reason = MANDOM_TRIG_POWER_BUFFER;\n"
+            "    }\n"
+            "    if ((frm.power_24v_mask & 0x02u) == 0u) {\n"
+            "        frm.fault_flags |= MANDOM_FAULT_24V_OFF;\n"
+            "        if (trig_reason == MANDOM_TRIG_NONE) trig_reason = MANDOM_TRIG_POWER_CUTOFF;\n"
+            "    }"
+        ),
+        3: (
+            "if (fabsf(frm.rate) > 12.0f) {\n"
+            "        frm.fault_flags |= MANDOM_FAULT_OSC_DETECTED;\n"
+            "        if (trig_reason == MANDOM_TRIG_NONE) trig_reason = MANDOM_TRIG_GYRO_SPIKE;\n"
+            "    }"
+        ),
+    }.get(
+        robot_type,
+        "if (abs(frm.motor_current) >= 15000) {\n"
+        "        frm.fault_flags |= MANDOM_FAULT_OVERCURRENT;\n"
+        "        if (trig_reason == MANDOM_TRIG_NONE) trig_reason = MANDOM_TRIG_OVERCURRENT;\n"
+        "    }",
+    )
 
     ram_warning = ""
-    if ram_kb > 100.0:
-        ram_warning = " * ⚠️ 注意：超过 100KB，STM32F407（C板）可能 RAM 不足！F407 建议改用 250Hz×2s，或定义 MANDOM_ENABLE=0 正式赛关闭。\n"
-    return f"""/* 自动生成：Mandom-Studio STM32 黑匣子接入代码
- * 预计静态 RAM 占用：{ram_kb} KB（{sample_rate_hz}Hz × {window_sec}s = {total_frames} 帧，单帧 96B）
-{ram_warning} * 安全规范：
- *   1. g_mandom_buf 必须为 static 全局数组（禁止放函数栈内，防止爆栈 HardFault）；
- *   2. 严禁在 1kHz 控制任务内调用 Mandom_ExportStream()，请在停稳后的低优先级任务中异步导出。
- */
-#include "mandom_blackbox.h"
-#include <math.h>
-#include <stdlib.h>
+    if ram_kb + ckpt_kb > 100.0:
+        ram_warning = f" * ⚠️ 注意：总计约 {ram_kb + ckpt_kb:.1f} KB，STM32F407（C板）建议改用 250Hz×2s 或正式赛设置 -DMANDOM_ENABLE=0。\n"
 
-static MandomFrame_t g_mandom_buf[{total_frames}];
-static MandomBlackbox_t g_blackbox;
-
-void Mandom_UserInit(void)
-{{
-    Mandom_Init(&g_blackbox,
-                g_mandom_buf,
-                {total_frames}u,
-                {post_frames}u,          /* 异常后补录 {round(post_frames / sample_rate_hz, 2)}s */
-                {sample_rate_hz}u,
-                {type_enum},
-                "{scene_name}");
-}}
-
-void Mandom_UserTick(void)
-{{
-    MandomFrame_t frm = {{0}};
-    frm.timestamp_us      = DWT_GetMicros();
-    frm.target            = ctrl.target;
-    frm.measure           = ctrl.measure;
-    frm.rate              = ctrl.rate;
-    frm.cmd_out           = ctrl.cmd_out;
-    frm.p_term            = ctrl.p_term;
-    frm.i_term            = ctrl.i_term;
-    frm.d_term            = ctrl.d_term;
-    frm.motor_raw_angle   = motor.ecd;
-    frm.motor_rpm         = motor.speed_rpm;
-    frm.motor_current     = motor.given_current;
-    frm.ref_power_limit   = referee.robot_status.chassis_power_limit;
-    frm.ref_power_actual  = referee.power_heat.chassis_power;
-    frm.ref_buffer_energy = referee.power_heat.chassis_power_buffer;
-    frm.vision_target     = vision.target;
-    frm.vision_age_ms     = vision.age_ms;
-    frm.vision_valid      = vision.valid;
-    frm.power_24v_mask    = referee.power_24v_mask;
-
-    /* 异常标志全部保留，首次触发原因通过原子接口 Mandom_PushAndTrigger 写入后精确触发 */
-    MandomTriggerReason_t trig_reason = MANDOM_TRIG_NONE;
-    {trig_cond}
-
-    Mandom_PushAndTrigger(&g_blackbox, &frm, frm.fault_flags, trig_reason);
-}}
-"""
+    return (
+        f"/* 自动生成：Mandom-Studio V1.0 STM32 完整 C99 接入模板（可直接通过 GCC / Keil AC6 编译）\n"
+        f" * 静态内存预算：环形缓冲 {ram_kb} KB + Checkpoint {ckpt_kb} KB + TX缓冲 {tx_bytes} B\n"
+        f"{ram_warning}"
+        f" * 启用 -DMANDOM_ENABLE=0 时，所有静态缓冲区与采样逻辑会在编译期彻底移除（0 字节 RAM）。\n"
+        f" */\n"
+        f'#include "mandom_blackbox.h"\n'
+        f'#include "mandom_export.h"\n'
+        f"#include <math.h>\n"
+        f"#include <stdlib.h>\n"
+        f"#include <string.h>\n\n"
+        f"/* 硬件适配接口：请对接你的 DWT/TIM、HAL_GetTick 与 USB/UART DMA */\n"
+        f"extern uint32_t MandomPort_GetMicros(void);\n"
+        f"extern uint32_t MandomPort_GetMillis(void);\n"
+        f"extern MandomTxStatus_t MandomPort_AsyncSend(const uint8_t *buf, size_t len, void *ctx);\n\n"
+        f"/* 业务变量结构（请替换为你工程中真实的控制器/电机/裁判/视觉变量） */\n"
+        f"typedef struct {{\n"
+        f"    float target, measure, rate;\n"
+        f"    float ctrl_raw, ctrl_clamped, cmd_out, ctrl_safe, actuator_cmd;\n"
+        f"    float p_term, i_term, d_term;\n"
+        f"    int16_t motor_ecd, motor_rpm, motor_current;\n"
+        f"    float power_limit, power_actual, buffer_energy;\n"
+        f"    float vision_target;\n"
+        f"    uint16_t vision_age_ms;\n"
+        f"    uint8_t vision_valid, power_24v_mask, state_mode, manual_trig;\n"
+        f"    double integral, prev_err, prev_target, filtered_target, prev_d, last_out;\n"
+        f"    uint32_t algo_tick;\n"
+        f"}} MandomUserSignals_t;\n\n"
+        f"#if !MANDOM_ENABLE\n"
+        f"void Mandom_UserInit(void) {{}}\n"
+        f"void Mandom_UserTick(const MandomUserSignals_t *sig) {{ (void)sig; }}\n"
+        f"void Mandom_UserBackgroundPoll(void) {{}}\n"
+        f"void Mandom_UserOnTxComplete(void) {{}}\n"
+        f"void Mandom_UserOnTxError(void) {{}}\n"
+        f"void Mandom_UserOnRxCtrl(const uint8_t *rx, size_t len) {{ (void)rx; (void)len; }}\n"
+        f"void Mandom_UserRetryExport(void) {{}}\n"
+        f"#else\n\n"
+        f"static MandomFrame_t g_mandom_buf[{total_frames}u];\n"
+        f"static MandomCheckpoint_t g_ckpts[{ckpt_cap}u];\n"
+        f"static uint32_t g_ckpt_write = 0u, g_ckpt_count = 0u, g_tick_div = 0u;\n"
+        f"static uint8_t g_tx_buf[{tx_bytes}u];\n"
+        f"static MandomBlackbox_t g_blackbox;\n"
+        f"static MandomExporter_t g_exporter;\n"
+        f"static uint8_t g_export_started = 0u;\n\n"
+        f"void Mandom_UserInit(void)\n{{\n"
+        f"    Mandom_Init(&g_blackbox, g_mandom_buf, {total_frames}u, {post_frames}u, {sample_rate_hz}u,\n"
+        f"                {type_enum}, \"{scene_name}\");\n"
+        f"    MandomExportConfig_t cfg = MandomExport_DefaultConfig();\n"
+        f"    MandomExport_Init(&g_exporter, g_tx_buf, sizeof(g_tx_buf), MandomPort_AsyncSend, NULL, &cfg);\n"
+        f"    g_ckpt_write = 0u; g_ckpt_count = 0u; g_tick_div = 0u; g_export_started = 0u;\n"
+        f"}}\n\n"
+        f"static void capture_checkpoint(const MandomUserSignals_t *sig, uint32_t ts_us)\n{{\n"
+        f"    if (Mandom_IsFrozen(&g_blackbox)) return;\n"
+        f"    MandomCheckpoint_t ck;\n"
+        f"    memset(&ck, 0, sizeof(ck));\n"
+        f"    ck.magic[0] = MANDOM_CKPT_MAGIC_0; ck.magic[1] = MANDOM_CKPT_MAGIC_1;\n"
+        f"    ck.magic[2] = MANDOM_CKPT_MAGIC_2; ck.magic[3] = MANDOM_CKPT_MAGIC_3;\n"
+        f"    ck.timestamp_us = ts_us; ck.tick = sig->algo_tick; ck.state_mode = sig->state_mode;\n"
+        f"    ck.integral = sig->integral; ck.prev_err = sig->prev_err;\n"
+        f"    ck.prev_target = sig->prev_target; ck.filtered_target = sig->filtered_target;\n"
+        f"    ck.prev_d = sig->prev_d; ck.last_out = sig->last_out;\n"
+        f"    g_ckpts[g_ckpt_write] = ck;\n"
+        f"    g_ckpt_write = (g_ckpt_write + 1u) % {ckpt_cap}u;\n"
+        f"    if (g_ckpt_count < {ckpt_cap}u) g_ckpt_count++;\n"
+        f"}}\n\n"
+        f"void Mandom_UserTick(const MandomUserSignals_t *sig)\n{{\n"
+        f"    if (!sig || Mandom_IsFrozen(&g_blackbox)) return;\n"
+        f"    uint32_t ts_us = MandomPort_GetMicros();\n"
+        f"    if ((g_tick_div++ % {ckpt_period}u) == 0u) capture_checkpoint(sig, ts_us);\n\n"
+        f"    MandomFrame_t frm;\n"
+        f"    memset(&frm, 0, sizeof(frm));\n"
+        f"    frm.timestamp_us      = ts_us;\n"
+        f"    frm.target            = sig->target;\n"
+        f"    frm.measure           = sig->measure;\n"
+        f"    frm.rate              = sig->rate;\n"
+        f"    frm.cmd_out           = sig->cmd_out;       /* 控制器真实返回输出 */\n"
+        f"    frm.p_term            = sig->p_term;\n"
+        f"    frm.i_term            = sig->i_term;\n"
+        f"    frm.d_term            = sig->d_term;\n"
+        f"    frm.motor_raw_angle   = sig->motor_ecd;\n"
+        f"    frm.motor_rpm         = sig->motor_rpm;\n"
+        f"    frm.motor_current     = sig->motor_current;\n"
+        f"    frm.power_24v_mask    = sig->power_24v_mask;\n"
+        f"    frm.ref_power_limit   = sig->power_limit;\n"
+        f"    frm.ref_power_actual  = sig->power_actual;\n"
+        f"    frm.ref_buffer_energy = sig->buffer_energy;\n"
+        f"    frm.vision_target     = sig->vision_target;\n"
+        f"    frm.vision_age_ms     = sig->vision_age_ms;\n"
+        f"    frm.vision_valid      = sig->vision_valid;\n"
+        f"    frm.ctrl_mode         = sig->state_mode;\n"
+        f"    frm.aux[1]            = sig->ctrl_raw;\n"
+        f"    frm.aux[2]            = sig->ctrl_clamped;\n"
+        f"    frm.aux[3]            = sig->ctrl_safe;\n"
+        f"    frm.aux[4]            = sig->actuator_cmd;\n\n"
+        f"    MandomTriggerReason_t trig_reason = MANDOM_TRIG_NONE;\n"
+        f"    {trig_cond}\n"
+        f"    if (sig->manual_trig) {{\n"
+        f"        frm.fault_flags |= MANDOM_FAULT_USER_MARK;\n"
+        f"        if (trig_reason == MANDOM_TRIG_NONE) trig_reason = MANDOM_TRIG_MANUAL;\n"
+        f"    }}\n"
+        f"    Mandom_PushAndTrigger(&g_blackbox, &frm, frm.fault_flags, trig_reason);\n"
+        f"}}\n\n"
+        f"void Mandom_UserBackgroundPoll(void)\n{{\n"
+        f"    uint32_t now = MandomPort_GetMillis();\n"
+        f"    if (Mandom_IsFrozen(&g_blackbox) && !g_export_started) {{\n"
+        f"        if (MandomExport_StartV1(&g_exporter, &g_blackbox, g_ckpts, g_ckpt_count, now) == 0) {{\n"
+        f"            g_export_started = 1u;\n"
+        f"        }}\n"
+        f"    }}\n"
+        f"    MandomExportState_t st = MandomExport_Poll(&g_exporter, now);\n"
+        f"    if (st == MANDOM_EXP_DONE) {{\n"
+        f"        if (MandomExport_ResetV1IfConfirmed(&g_exporter, &g_blackbox) == 0) {{\n"
+        f"            g_ckpt_write = 0u; g_ckpt_count = 0u; g_export_started = 0u;\n"
+        f"        }}\n"
+        f"    }}\n"
+        f"    /* 导出失败(FAILED)时严禁 Reset，保留冻结数据，等待调用 Mandom_UserRetryExport() */\n"
+        f"}}\n\n"
+        f"void Mandom_UserRetryExport(void)\n{{\n"
+        f"    if (Mandom_IsFrozen(&g_blackbox) && g_exporter.state == MANDOM_EXP_FAILED) {{\n"
+        f"        g_export_started = (MandomExport_StartV1(&g_exporter, &g_blackbox, g_ckpts, g_ckpt_count, MandomPort_GetMillis()) == 0) ? 1u : 0u;\n"
+        f"    }}\n"
+        f"}}\n"
+        f"void Mandom_UserOnTxComplete(void) {{ MandomExport_OnTxComplete(&g_exporter, MandomPort_GetMillis()); }}\n"
+        f"void Mandom_UserOnTxError(void) {{ MandomExport_OnTxError(&g_exporter, MandomPort_GetMillis()); }}\n"
+        f"void Mandom_UserOnRxCtrl(const uint8_t *rx, size_t len) {{ MandomExport_OnRxPacket(&g_exporter, rx, len, MandomPort_GetMillis()); }}\n"
+        f"#endif /* MANDOM_ENABLE */\n"
+    )
 
 
 def generate_v2_snippet(channels: List[Dict[str, Any]], sample_rate_hz: int, window_sec: int, scene_name: str) -> str:
-    """生成 Mandom V2.0 自描述自定义通道 C99 接入代码（支持 Robocon / 机械臂 / 无人机等任意场景）。"""
+    """生成合法 C99（GCC/Clang/Keil AC6 均可直接编译）的 V2.0 自描述通道完整接入模板。"""
     clean_chs = channels[:32] or [
         {"name": "target", "unit": "deg", "role": 1},
         {"name": "measure", "unit": "deg", "role": 2},
@@ -143,7 +251,10 @@ def generate_v2_snippet(channels: List[Dict[str, Any]], sample_rate_hz: int, win
     frame_bytes = 4 + ch_count * 4 + 2
     total_frames = max(100, min(12000, sample_rate_hz * window_sec))
     post_frames = max(20, total_frames // 5)
+    ckpt_period = max(1, sample_rate_hz // 20)
+    ckpt_cap = max(4, (total_frames + ckpt_period - 1) // ckpt_period + 2)
     ram_kb = round((total_frames * frame_bytes) / 1024.0, 1)
+    ckpt_kb = round((ckpt_cap * 128) / 1024.0, 1)
     v1_kb = round((total_frames * 96) / 1024.0, 1)
     saved_pct = round((1.0 - frame_bytes / 96.0) * 100.0)
     role_enum_map = {
@@ -156,50 +267,116 @@ def generate_v2_snippet(channels: List[Dict[str, Any]], sample_rate_hz: int, win
         6: "MANDOM_ROLE_BUFFER",
     }
     ch_lines = []
-    val_lines = []
     for idx, ch in enumerate(clean_chs):
-        cname = str(ch.get("name", f"ch_{idx}"))[:15]
-        cunit = str(ch.get("unit", ""))[:7]
+        cname = str(ch.get("name", f"ch_{idx}"))[:15].replace('"', "")
+        cunit = str(ch.get("unit", ""))[:7].replace('"', "")
         crole = role_enum_map.get(int(ch.get("role", 0)), "MANDOM_ROLE_GENERIC")
-        ch_lines.append(f'    MandomSchema_MakeChannel("{cname}", "{cunit}", {crole}, {idx % 8}),')
-        val_lines.append(f'    vals[{idx}] = /* TODO: 填入 {cname} ({cunit}) */;')
+        # 严格使用 C99 合法常量结构体初始化，禁止在文件作用域调用普通 C 函数！
+        ch_lines.append(
+            f'    {{ "{cname}", "{cunit}", (uint8_t){crole}, {idx % 8}u, {{0u}} }},'
+        )
 
     warn = ""
-    if ram_kb > 100.0:
-        warn = " * ⚠️ 注意：超过 100KB，STM32F407 建议降采样或缩短窗口。\n"
+    if ram_kb + ckpt_kb > 100.0:
+        warn = f" * ⚠️ 注意：总计约 {ram_kb + ckpt_kb:.1f} KB，STM32F407 建议降采样或缩短窗口。\n"
 
     return (
-        f"/* 自动生成：Mandom V2.0 自描述自定义通道接入代码\n"
+        f"/* 自动生成：Mandom V2.0 自描述自定义通道完整 C99 模板（兼容 GCC / Keil AC6）\n"
         f" * 单帧仅 {frame_bytes} 字节（{ch_count} 通道，相比 V1.0 固定 96B {'节省' if saved_pct >= 0 else '增加'} {abs(saved_pct)}% RAM）\n"
-        f" * 预计静态 RAM 占用：{ram_kb} KB（V1.0 同窗口需 {v1_kb} KB）\n"
+        f" * 静态内存预算：环形缓冲 {ram_kb} KB + Checkpoint {ckpt_kb} KB（V1.0 同窗口主缓冲需 {v1_kb} KB）\n"
         f"{warn}"
-        f" * 安全提示：请保持 static 全局数组，勿在 1kHz 控制环内调用 ExportStream。\n"
+        f" * 启用 -DMANDOM_ENABLE=0 时，所有静态缓冲区在编译期彻底移除（0 字节 RAM）。\n"
         f" */\n"
-        f'#include "mandom_schema.h"\n\n'
-        f"static const MandomChannelDesc_t g_channels[{ch_count}] = {{\n"
+        f'#include "mandom_schema.h"\n'
+        f'#include "mandom_export.h"\n'
+        f"#include <string.h>\n\n"
+        f"extern uint32_t MandomPort_GetMicros(void);\n"
+        f"extern uint32_t MandomPort_GetMillis(void);\n"
+        f"extern MandomTxStatus_t MandomPort_AsyncSend(const uint8_t *buf, size_t len, void *ctx);\n\n"
+        f"typedef struct {{\n"
+        f"    float values[{ch_count}u];\n"
+        f"    uint16_t fault_flags;\n"
+        f"    uint8_t manual_trig;\n"
+        f"    uint8_t state_mode;\n"
+        f"    double integral, prev_err, prev_target, filtered_target, prev_d, last_out;\n"
+        f"    uint32_t algo_tick;\n"
+        f"}} MandomV2Signals_t;\n\n"
+        f"#if !MANDOM_ENABLE\n"
+        f"void Mandom_V2_UserInit(void) {{}}\n"
+        f"void Mandom_V2_UserTick(const MandomV2Signals_t *sig) {{ (void)sig; }}\n"
+        f"void Mandom_V2_BackgroundPoll(void) {{}}\n"
+        f"void Mandom_V2_OnTxComplete(void) {{}}\n"
+        f"void Mandom_V2_OnTxError(void) {{}}\n"
+        f"void Mandom_V2_OnRxCtrl(const uint8_t *rx, size_t len) {{ (void)rx; (void)len; }}\n"
+        f"void Mandom_V2_RetryExport(void) {{}}\n"
+        f"#else\n\n"
+        f"/* 合法 C99 静态常量结构体数组初始化（GCC / Clang / Keil AC6 全兼容） */\n"
+        f"static const MandomChannelDesc_t g_channels[{ch_count}u] = {{\n"
         + "\n".join(ch_lines) + "\n};\n\n"
         f"static uint8_t g_mandom_v2_buf[{total_frames}u * MANDOM_V2_SAMPLE_BYTES({ch_count}u)];\n"
-        f"static MandomSchemaBox_t g_schema_box;\n\n"
+        f"static MandomCheckpoint_t g_v2_ckpts[{ckpt_cap}u];\n"
+        f"static uint32_t g_v2_ckpt_write = 0u, g_v2_ckpt_count = 0u, g_v2_tick_div = 0u;\n"
+        f"static uint8_t g_v2_tx_buf[MANDOM_PKT_OVERHEAD + MANDOM_PKT_MAX_PAYLOAD];\n"
+        f"static MandomSchemaBox_t g_schema_box;\n"
+        f"static MandomExporter_t g_v2_exporter;\n"
+        f"static uint8_t g_v2_export_started = 0u;\n\n"
         f"void Mandom_V2_UserInit(void)\n{{\n"
-        f"    MandomSchema_Init(&g_schema_box,\n"
-        f"                      g_channels,\n"
-        f"                      {ch_count}u,\n"
-        f"                      g_mandom_v2_buf,\n"
-        f"                      sizeof(g_mandom_v2_buf),\n"
-        f"                      {total_frames}u,\n"
-        f"                      {post_frames}u,\n"
-        f"                      {sample_rate_hz}u,\n"
-        f"                      MANDOM_ROBOT_GENERIC,\n"
-        f'                      "{scene_name}");\n'
+        f"    MandomSchema_Init(&g_schema_box, g_channels, {ch_count}u,\n"
+        f"                      g_mandom_v2_buf, sizeof(g_mandom_v2_buf),\n"
+        f"                      {total_frames}u, {post_frames}u, {sample_rate_hz}u,\n"
+        f"                      MANDOM_ROBOT_GENERIC, \"{scene_name}\");\n"
+        f"    MandomExportConfig_t cfg = MandomExport_DefaultConfig();\n"
+        f"    MandomExport_Init(&g_v2_exporter, g_v2_tx_buf, sizeof(g_v2_tx_buf), MandomPort_AsyncSend, NULL, &cfg);\n"
+        f"    g_v2_ckpt_write = 0u; g_v2_ckpt_count = 0u; g_v2_tick_div = 0u; g_v2_export_started = 0u;\n"
         f"}}\n\n"
-        f"void Mandom_V2_UserTick(void)\n{{\n"
-        f"    float vals[{ch_count}];\n"
-        + "\n".join(val_lines) + "\n"
-        f"    uint16_t fault = 0u;\n"
-        f"    MandomTriggerReason_t trig_reason = MANDOM_TRIG_NONE;\n"
-        f"    /* TODO: 并发故障按位 | 置入 fault，首次异常写入 trig_reason */\n"
-        f"    MandomSchema_PushAndTrigger(&g_schema_box, DWT_GetMicros(), vals, fault, trig_reason);\n"
+        f"void Mandom_V2_UserTick(const MandomV2Signals_t *sig)\n{{\n"
+        f"    if (!sig || MandomSchema_IsFrozen(&g_schema_box)) return;\n"
+        f"    uint32_t ts_us = MandomPort_GetMicros();\n"
+        f"    if ((g_v2_tick_div++ % {ckpt_period}u) == 0u) {{\n"
+        f"        MandomCheckpoint_t ck;\n"
+        f"        memset(&ck, 0, sizeof(ck));\n"
+        f"        ck.magic[0] = MANDOM_CKPT_MAGIC_0; ck.magic[1] = MANDOM_CKPT_MAGIC_1;\n"
+        f"        ck.magic[2] = MANDOM_CKPT_MAGIC_2; ck.magic[3] = MANDOM_CKPT_MAGIC_3;\n"
+        f"        ck.timestamp_us = ts_us; ck.tick = sig->algo_tick; ck.state_mode = sig->state_mode;\n"
+        f"        ck.integral = sig->integral; ck.prev_err = sig->prev_err;\n"
+        f"        ck.prev_target = sig->prev_target; ck.filtered_target = sig->filtered_target;\n"
+        f"        ck.prev_d = sig->prev_d; ck.last_out = sig->last_out;\n"
+        f"        g_v2_ckpts[g_v2_ckpt_write] = ck;\n"
+        f"        g_v2_ckpt_write = (g_v2_ckpt_write + 1u) % {ckpt_cap}u;\n"
+        f"        if (g_v2_ckpt_count < {ckpt_cap}u) g_v2_ckpt_count++;\n"
+        f"    }}\n"
+        f"    uint16_t fault = sig->fault_flags;\n"
+        f"    MandomTriggerReason_t trig_reason = (fault != 0u) ? MANDOM_TRIG_OVERCURRENT : MANDOM_TRIG_NONE;\n"
+        f"    if (sig->manual_trig) {{\n"
+        f"        fault |= MANDOM_FAULT_USER_MARK;\n"
+        f"        if (trig_reason == MANDOM_TRIG_NONE) trig_reason = MANDOM_TRIG_MANUAL;\n"
+        f"    }}\n"
+        f"    MandomSchema_PushAndTrigger(&g_schema_box, ts_us, sig->values, fault, trig_reason);\n"
+        f"}}\n\n"
+        f"void Mandom_V2_BackgroundPoll(void)\n{{\n"
+        f"    uint32_t now = MandomPort_GetMillis();\n"
+        f"    if (MandomSchema_IsFrozen(&g_schema_box) && !g_v2_export_started) {{\n"
+        f"        if (MandomExport_StartV2(&g_v2_exporter, &g_schema_box, g_v2_ckpts, g_v2_ckpt_count, now) == 0) {{\n"
+        f"            g_v2_export_started = 1u;\n"
+        f"        }}\n"
+        f"    }}\n"
+        f"    MandomExportState_t st = MandomExport_Poll(&g_v2_exporter, now);\n"
+        f"    if (st == MANDOM_EXP_DONE) {{\n"
+        f"        if (MandomExport_ResetV2IfConfirmed(&g_v2_exporter, &g_schema_box) == 0) {{\n"
+        f"            g_v2_ckpt_write = 0u; g_v2_ckpt_count = 0u; g_v2_export_started = 0u;\n"
+        f"        }}\n"
+        f"    }}\n"
+        f"    /* 导出失败时保留冻结数据，调用 Mandom_V2_RetryExport() 重试 */\n"
+        f"}}\n\n"
+        f"void Mandom_V2_RetryExport(void)\n{{\n"
+        f"    if (MandomSchema_IsFrozen(&g_schema_box) && g_v2_exporter.state == MANDOM_EXP_FAILED) {{\n"
+        f"        g_v2_export_started = (MandomExport_StartV2(&g_v2_exporter, &g_schema_box, g_v2_ckpts, g_v2_ckpt_count, MandomPort_GetMillis()) == 0) ? 1u : 0u;\n"
+        f"    }}\n"
         f"}}\n"
+        f"void Mandom_V2_OnTxComplete(void) {{ MandomExport_OnTxComplete(&g_v2_exporter, MandomPort_GetMillis()); }}\n"
+        f"void Mandom_V2_OnTxError(void) {{ MandomExport_OnTxError(&g_v2_exporter, MandomPort_GetMillis()); }}\n"
+        f"void Mandom_V2_OnRxCtrl(const uint8_t *rx, size_t len) {{ MandomExport_OnRxPacket(&g_v2_exporter, rx, len, MandomPort_GetMillis()); }}\n"
+        f"#endif /* MANDOM_ENABLE */\n"
     )
 
 
