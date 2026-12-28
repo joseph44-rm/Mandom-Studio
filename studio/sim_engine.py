@@ -436,8 +436,8 @@ def _compute_metrics(
     sim_cutoffs = sum(1 for p in sim_p24v[sl] if (p & 0x02) == 0)
 
     peak_sim_cmd = max((abs(x) for x in sim_c), default=0.0)
-    step_dts = [(dts[fork_index + i] if (dts and (fork_index + i) < len(dts) and dts[fork_index + i] > 0) else dt)
-                for i in range(len(real_targets))]
+    # 第 i 帧的指令作用在 [t_i,t_{i+1})，最后一帧没有后续积分区间。
+    step_dts = [(dts[j+1] if dts is not None else dt) for j in range(fork_index, len(frames)-1)] + [0.0]
     total_time = sum(step_dts)
 
     def calc_overshoot_and_settle(targets: List[float], meas: List[float]) -> Tuple[float, float]:
@@ -457,7 +457,7 @@ def _compute_metrics(
         acc = 0.0
         for i in range(len(meas)):
             if i > 0:
-                acc += step_dts[i]
+                acc += step_dts[i - 1]
             cum_t[i] = acc
         settle_s = total_time
         for i in range(len(meas) - 1, -1, -1):
@@ -480,16 +480,16 @@ def _compute_metrics(
     energy_proxy = 0.0
     for i in range(len(real_targets)):
         di = step_dts[i]
-        t_rel += di
         err = real_targets[i] - sim_m[i]
         ae = abs(err)
         iae += ae * di
         ise += (err * err) * di
         itae += t_rel * ae * di
+        t_rel += di
         if abs(sim_c[i]) >= sat_limit * 0.98:
             sat_s += di
-        if i > 0 and di > 1e-6:
-            slew_max = max(slew_max, abs(sim_c[i] - sim_c[i - 1]) / di)
+        if i > 0 and step_dts[i - 1] > 1e-6:
+            slew_max = max(slew_max, abs(sim_c[i] - sim_c[i - 1]) / step_dts[i - 1])
         energy_proxy += (sim_c[i] * sim_c[i]) * di
 
     tail_n = max(1, len(sim_m) // 10)
@@ -701,40 +701,31 @@ def _find_nearest_checkpoint(
     """
     if not checkpoints or not frames:
         return None, None
-    ts_info = analyze_timestamps(frames, nominal_dt)
-    unwrapped = ts_info["unwrapped_us"]
-    win_start = unwrapped[0]
-    target_ts = unwrapped[target_idx]
-
-    # 将 checkpoint 时间戳对齐到同一回绕周期展开域
-    def unwrap_ck_ts(raw_ts: int) -> int:
-        cand = raw_ts
-        if cand < win_start - (UINT32_MOD // 2):
-            cand += UINT32_MOD
-        return cand
-
-    best_ck: Optional[MandomCheckpoint] = None
-    best_ck_ts = -1
+    # 快照保存的是同一帧调用前的状态。时间相近或重复的帧都无法唯一定位。
+    by_time = {}
     for ck in checkpoints:
-        cts = unwrap_ck_ts(ck.timestamp_us)
-        if win_start <= cts <= target_ts:
-            if cts >= best_ck_ts:
-                best_ck_ts = cts
-                best_ck = ck
-    if best_ck is None:
-        return None, None
-
-    # 严格匹配对应帧时间戳（允许最大 ±1us 取整误差，禁止把“时间相近但不同帧”当作精确快照！）
-    best_idx = 0
-    best_diff = abs(unwrapped[0] - best_ck_ts)
+        by_time[ck.timestamp_us] = ck if ck.timestamp_us not in by_time else None
+    positions = {}
     for idx in range(target_idx + 1):
-        d = abs(unwrapped[idx] - best_ck_ts)
-        if d < best_diff:
-            best_diff = d
-            best_idx = idx
-    if best_diff > 1:
-        return None, None
-    return best_idx, best_ck
+        ts = frames[idx].timestamp_us
+        if ts in by_time:
+            positions[ts] = idx if ts not in positions else None
+    for ts, idx in reversed(positions.items()):
+        if idx is not None and by_time[ts] is not None:
+            return idx, by_time[ts]
+    return None, None
+
+
+def _recovery_issue(info, dts, target, nominal):
+    first = max(1, target - info["warmup_steps"])
+    for k in range(first, target + 1):
+        if not 0 < dts[k] <= min(.2, 1.5 * nominal):
+            reason = f"预热或起点第 {k} 帧时间异常 ({dts[k] * 1000:.3f} ms)，无法逐拍恢复"
+            info.update(recovery_confidence="low", recovery_confidence_label="低（时间不连续）", note=reason)
+            return reason
+    if info["source"] in ("missing_bridge_frames", "cold_warmup_truncated"):
+        return info["note"]
+    return None
 
 
 def _frame_dt(frames: List[MandomFrame], k: int, nominal_dt: float) -> float:
@@ -742,11 +733,11 @@ def _frame_dt(frames: List[MandomFrame], k: int, nominal_dt: float) -> float:
     if k <= 0 or k >= len(frames):
         return nominal_dt
     delta_us = frames[k].timestamp_us - frames[k - 1].timestamp_us
+    if delta_us < -(UINT32_MOD // 2):
+        delta_us += UINT32_MOD
     if delta_us <= 0:
         return nominal_dt
     dt_k = delta_us / 1_000_000.0
-    if dt_k > 0.2:
-        return nominal_dt
     return dt_k
 
 
@@ -815,6 +806,8 @@ def _prepare_controller_state(
 
     # 1. 显式传入的 initial_checkpoint 优先级最高
     if use_checkpoint and initial_checkpoint is not None:
+        if int(initial_checkpoint.get("timestamp_us", target_ts)) != target_ts:
+            raise ValueError("外部快照必须与起点时间戳完全一致")
         rmode = _apply_checkpoint(state, initial_checkpoint)
         t_ms = round(target_ts / 1000.0, 2)
         return state, make_info(
@@ -842,12 +835,11 @@ def _prepare_controller_state(
         earlier_ck: Optional[MandomCheckpoint] = None
         if use_checkpoint and checkpoints:
             for ck in checkpoints:
-                if ck.timestamp_us <= target_ts:
-                    # 严格要求时间戳精确对齐（允许 <= 1us），禁止把相近快照误当作精确快照！
-                    if abs(target_ts - ck.timestamp_us) <= 1:
-                        exact_ck = ck
-                    elif earlier_ck is None or ck.timestamp_us > earlier_ck.timestamp_us:
-                        earlier_ck = ck
+                age = (target_ts - ck.timestamp_us) % UINT32_MOD
+                if not age:
+                    exact_ck = ck
+                elif age < UINT32_MOD // 2 and (earlier_ck is None or age < (target_ts - earlier_ck.timestamp_us) % UINT32_MOD):
+                    earlier_ck = ck
 
         if exact_ck is not None:
             rmode = _apply_checkpoint(state, exact_ck)
@@ -866,7 +858,7 @@ def _prepare_controller_state(
             )
 
         if earlier_ck is not None:
-            missing_frames = max(1, int(round((target_ts - earlier_ck.timestamp_us) / max(1, step_us))))
+            missing_frames = max(1, int(round(((target_ts - earlier_ck.timestamp_us) % UINT32_MOD) / max(1, step_us))))
             ck_ms = round(earlier_ck.timestamp_us / 1000.0, 2)
             return state, make_info(
                 source="missing_bridge_frames",
@@ -1122,7 +1114,7 @@ def check_replay_consistency(
         and not dt_anomaly
     ):
         level = "pass"
-        verdict = f"回放一致性通过（输出 RMSE={cmd_rmse:.4f}，最大误差={cmd_max:.4f}，满量程占比={full_scale_pct:.2f}%），算法基线一致。"
+        verdict = f"回放一致性通过（输出 RMSE={cmd_rmse:.4f}，最大误差={cmd_max:.4f}，满量程占比={full_scale_pct:.2f}%），仅表示记录输入下的数值一致，版本请核对基线。"
     elif (
         cmd_rmse <= prof["abs_rmse"] * 40.0
         and full_scale_pct < 10.0
@@ -1135,15 +1127,20 @@ def check_replay_consistency(
         level = "fail"
         verdict = f"回放一致性未通过（RMSE={cmd_rmse:.4f}，最大误差={cmd_max:.4f}，满量程={full_scale_pct:.2f}%），当前推演对比不可信！"
 
+    recovery_issue = _recovery_issue(state_info, dts_all, start_index, nominal_dt)
+    if recovery_issue:
+        reasons.insert(0, recovery_issue)
+        level, verdict = "fail", recovery_issue
     if not reasons:
         reasons.append(state_info["note"])
 
-    checkpoint_valid = state_info["source"] in ("explicit_checkpoint", "checkpoint_exact", "checkpoint_warmup")
+    checkpoint_valid = not recovery_issue and state_info["source"] in ("explicit_checkpoint", "checkpoint_exact", "checkpoint_warmup")
     zero_state_warmup = state_info["source"] in ("cold_warmup_full", "cold_warmup_truncated", "missing_bridge_frames")
     prov = provenance if provenance is not None else build_provenance_info(frames, sample_rate_hz, candidate_params=params)
 
     return {
         "level": level,
+        "recovery_issue": recovery_issue,
         "numeric_replay_level": level,
         "baseline_identity_verified": bool(prov["log_identity"]["binding_verified"]
             and prov["baseline_code"]["matches_baseline"] and prov["params_identity"]["matches_baseline"]),
@@ -1356,8 +1353,16 @@ def simulate_counterfactual(
         cur_buf = frames[fork_index].ref_buffer_energy
         cur_power = frames[fork_index].ref_power_actual
         prev_pos = frames[fork_index - 1].measure if fork_index > 0 else cur_pos
-        init_p24 = frames[fork_index].power_24v_mask | 0x07
+        init_p24 = frames[fork_index].power_24v_mask
+    recovery_issue = _recovery_issue(state_info, dts_all, fork_index, dt)
+    initial_cut = robot_type == 2 and not (init_p24 & 2)
     cutoff_timer = 0.0
+    if initial_cut:
+        cutoff_timer = float((initial_plant_state or {}).get("cutoff_remaining_s", 0.5))
+        if not math.isfinite(cutoff_timer) or cutoff_timer <= 0:
+            raise ValueError("断电初值需要正的剩余保护时间")
+        state_info["note"] += f" 起点断电，假设剩余保护时间 {cutoff_timer:g} 秒。"
+    applied = [_actual_actuator_cmd(row) for row in frames[:fork_index]] + [None] * (n - fork_index)
 
     for k in range(fork_index, n):
         f = frames[k]
@@ -1401,7 +1406,8 @@ def simulate_counterfactual(
         sim_power[k] = round(cur_power, 2)
         sim_buf_j[k] = round(cur_buf, 3)
 
-        base_p24 = init_p24 if is_independent else (f.power_24v_mask | 0x07)
+        dt_k = dts_all[k+1] if k+1 < n else 0.0
+        base_p24 = (init_p24 | 2) if initial_cut else init_p24
         p24 = base_p24
         d_k = 0.0 if is_independent else dist[k]
         if robot_type == 2:
@@ -1411,18 +1417,19 @@ def simulate_counterfactual(
                 cutoff_timer -= dt_k
             else:
                 cmd_applied = cmd_k
+            applied[k] = round(cmd_applied, 3)
             cur_power = _estimate_power(cmd_applied, cur_pos, pm) if (p24 & 0x02) else 2.0
             cur_buf = max(0.0, min(60.0, cur_buf + (f.ref_power_limit - cur_power) * dt_k))
             if cur_buf <= 0.05 and cutoff_timer <= 0.0:
                 # 模拟裁判系统缓冲能量归零引发底盘 24V 断电 0.5s
-                cutoff_timer = 0.5
-                p24 &= ~0x02
+                cutoff_timer = 0.5  # 当前拍消耗完能量，下一拍起切断
             sim_p24v[k] = p24
             prev_pos = cur_pos
             accel = a * cmd_applied - b * cur_pos - c + d_k
             cur_pos = max(-6.0, min(6.0, cur_pos + accel * dt_k))
             cur_vel = accel
         else:
+            applied[k] = round(cmd_k, 3)
             sim_p24v[k] = p24
             prev_pos = cur_pos
             pos0, vel0 = cur_pos, cur_vel
@@ -1457,7 +1464,7 @@ def simulate_counterfactual(
         max_out=float(params.get("max_out", 0.0)),
     )
 
-    checkpoint_valid = state_info["source"] in ("explicit_checkpoint", "checkpoint_exact", "checkpoint_warmup")
+    checkpoint_valid = not recovery_issue and state_info["source"] in ("explicit_checkpoint", "checkpoint_exact", "checkpoint_warmup")
     zero_state_warmup = state_info["source"] in ("cold_warmup_full", "cold_warmup_truncated", "missing_bridge_frames")
     prov = provenance if provenance is not None else build_provenance_info(frames, sample_rate_hz, candidate_params=params)
 
@@ -1494,6 +1501,7 @@ def simulate_counterfactual(
             "measure": sim_measure,
             "rate": sim_rate,
             "cmd_out": sim_cmd,
+            "applied_cmd": applied,
             "p": sim_p,
             "i": sim_i,
             "d": sim_d,

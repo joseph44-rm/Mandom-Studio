@@ -93,5 +93,41 @@ class OfflineTests(unittest.TestCase):
             status, _ = _post_json("/api/sweep", dict(body, mode=mode))
             self.assertEqual(status, 422)
 
+    def test_time(self):
+        h, f, m, code = server._load_dataset("gimbal_crash")
+        a = compile_c_algo(code)
+        altered = copy.deepcopy(f)
+        for row in altered[2005:]:
+            row.timestamp_us += 300000
+        r = sim.check_replay_consistency(altered, 1000, 1, a, m["buggy_params"], 2025, 3000, h.checkpoints)
+        self.assertNotEqual(r["level"], "pass")
+        self.assertFalse(r["checkpoint_valid"])
+        self.assertIn("2005", r["recovery_issue"])
+        outside = copy.deepcopy(f)
+        for row in outside[3800:]:
+            row.timestamp_us += 300000
+        r = sim.check_replay_consistency(outside, 1000, 1, a, m["buggy_params"], 2025, 3000, h.checkpoints)
+        self.assertEqual(r["level"], "pass")
+        off = copy.deepcopy(h.checkpoints[0])
+        off.timestamp_us = f[2000].timestamp_us - 1
+        self.assertEqual(sim._find_nearest_checkpoint(f, 2025, [off]), (None, None))
+        altered = copy.deepcopy(f)
+        for row in altered[2401:]:
+            row.timestamp_us += 4000
+        def position(rows):
+            return sim.simulate_counterfactual(rows, 1000, 1, a, m["fixed_params"], 2400,
+                "independent_rollout", checkpoints=h.checkpoints)["series"]["measure"][2401]
+        self.assertNotEqual(position(f), position(altered))
+        f[0].timestamp_us, f[1].timestamp_us = (1 << 32)-1800, 700
+        self.assertAlmostEqual(sim._frame_dt(f, 1, .001), .0025)
+
+    def test_protection(self):
+        h, f, m, code = server._load_dataset("chassis_power")
+        for k in (2056, 2130, 2300):
+            r = sim.simulate_counterfactual(f, 1000, 2, compile_c_algo(code), m["fixed_params"], k,
+                                           "independent_rollout", checkpoints=h.checkpoints)
+            self.assertEqual(r["series"]["p24v"][k], 5)
+            self.assertEqual(r["series"]["applied_cmd"][k], 0)
+
 if __name__ == "__main__":
     unittest.main()
