@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -157,6 +158,23 @@ def main() -> int:
                 steps_run += 1
                 if not ok:
                     return 1
+
+        # 直接运行前端测试，单独记录 Node 启动和执行结果，避免嵌套在 Python 测试进程中。
+        node = shutil.which("node")
+        if node:
+            for title, args in (
+                ("工作台 JavaScript 语法", ["--check", str(ROOT_DIR / "studio/web/app.js")]),
+                ("波形采样与回绕时间轴", [str(tests_dir / "test_time_axis.js")]),
+            ):
+                ok, _ = _run_step(title, [node, *args], env)
+                steps_run += 1
+                if not ok:
+                    return 1
+        elif env.get("GITHUB_ACTIONS") == "true":
+            print("[ERROR] CI 需要 Node.js 执行前端回归")
+            return 1
+        else:
+            print("[SKIP] 未安装 Node.js，跳过 JavaScript 语法和时间轴测试")
 
         py_suites = [
             "test_studio_e2e.py",

@@ -1,6 +1,5 @@
 """复查 36e7786 的离线回归。不需要串口或硬件。"""
 import copy
-import shutil
 import subprocess
 import threading
 from unittest.mock import patch
@@ -24,10 +23,6 @@ from test_export_manager_interop import _ScriptedSerial, _parse_ctrl_frames, _wa
 
 
 class OfflineTests(unittest.TestCase):
-    @unittest.skipUnless(shutil.which("node"), "浏览器时间轴回归需安装 Node.js")
-    def test_time_axis(self):
-        subprocess.run(["node", str(ROOT/"tests/test_time_axis.js")], check=True, timeout=10)
-
     def test_resync(self):
         packets = pack_stream_packets(b"MXPT" * 96, 3)
         d = StreamDeframer()
