@@ -334,6 +334,7 @@
     datasetVersion++;
     applyLoadedDataset(data);
     if (view) {
+      state.scopeWindow = createScopeWindow(state.axis, view.window);
       const radio = [...document.querySelectorAll('input[name="sim-mode"]')].find(el => el.value === view.mode);
       if (radio) { radio.checked = true; state.simMode = radio.value; }
       $("chk-use-checkpoint").checked = view.checkpoint !== false;
@@ -370,6 +371,8 @@
     refreshModelChannelOptions();
     state.frames = data.frames || [];
     state.axis = createTimeAxis(state.frames, data.header.sample_rate_hz, data.header.checkpoint_times_us);
+    state.scopeWindow = createScopeWindow(state.axis);
+    $("scope-tooltip").classList.add("hidden");
     state.frames.forEach((f, i) => { f.t = state.axis.times[i]; });
     state.events = (data.events || []).map(ev => ({...ev, t_ms: state.axis.times[ev.index]}));
     state.code = data.code || "";
@@ -571,7 +574,7 @@
       e.target.value = "";
     });
 
-    // 全窗口拖拽上传 .mandom
+    // 拖放与文件选择器使用相同的日志和工程导入流程
     window.addEventListener("dragover", (e) => {
       e.preventDefault();
       $("drop-overlay").classList.remove("hidden");
@@ -705,36 +708,91 @@
       state.draggingTimeline = false;
     });
 
-    // 示波器悬停与点击跳转
     const sc = $("canvas-scope");
-    sc.addEventListener("mousemove", (e) => {
-      if (!state.frames.length) return;
+    let drag = null;
+    function fraction(e) {
       const rect = sc.getBoundingClientRect();
-      const padL = 52, padR = 16;
-      const ratio = (e.clientX - rect.left - padL) / Math.max(1, rect.width - padL - padR);
-      if (ratio >= 0 && ratio <= 1) {
-        state.hoverIdx = state.axis.nearest(ratio);
-        updateTooltip(e.clientX - rect.left, e.clientY - rect.top);
-      } else {
-        state.hoverIdx = -1;
-        $("scope-tooltip").classList.add("hidden");
-      }
-      drawScope();
-    });
-    sc.addEventListener("mouseleave", () => {
+      return (e.clientX - rect.left - 52) / Math.max(1, rect.width - 68);
+    }
+    function hideTip() {
       state.hoverIdx = -1;
       $("scope-tooltip").classList.add("hidden");
+    }
+    function refreshWindow() {
+      hideTip();
       drawScope();
+      drawTimeline(state.playIdx);
+    }
+    sc.addEventListener("wheel", e => {
+      const x = fraction(e);
+      if (!state.frames.length || x < 0 || x > 1 || e.ctrlKey || !e.deltaY) return;
+      e.preventDefault();
+      state.scopeWindow.zoom(x, e.deltaY < 0 ? 0.75 : 4 / 3);
+      refreshWindow();
+    }, { passive: false });
+    sc.addEventListener("pointerdown", e => {
+      if (!state.frames.length || !e.isPrimary || e.button !== 0) return;
+      sc.setPointerCapture(e.pointerId);
+      state.playing = false;
+      updatePlayBtn();
+      drag = { id:e.pointerId, x:e.clientX, start:state.scopeWindow.start, view:state.scopeWindow };
     });
-    sc.addEventListener("click", (e) => {
+    sc.addEventListener("pointermove", e => {
       if (!state.frames.length) return;
       const rect = sc.getBoundingClientRect();
-      const padL = 52, padR = 16;
-      const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left - padL) / Math.max(1, rect.width - padL - padR)));
-      state.playIdx = state.axis.nearest(ratio);
-      state.playTime = state.axis.times[state.playIdx];
+      if (drag?.id === e.pointerId && drag.view === state.scopeWindow) {
+        const dx = e.clientX - drag.x;
+        if (!drag.moved && Math.abs(dx) < 4) return;
+        drag.moved = true;
+        sc.classList.add("dragging");
+        drag.view.pan(drag.start - drag.view.start - dx * drag.view.span / Math.max(1, rect.width - 68));
+        refreshWindow();
+        return;
+      }
+      const x = fraction(e);
+      const nearest = state.scopeWindow.nearest(x);
+      const position = state.scopeWindow.ratio(nearest);
+      if (x >= 0 && x <= 1 && position >= 0 && position <= 1) {
+        state.hoverIdx = nearest;
+        updateTooltip(e.clientX - rect.left, e.clientY - rect.top);
+      } else hideTip();
+      drawScope();
+    });
+    sc.addEventListener("pointerleave", () => { hideTip(); drawScope(); });
+    sc.addEventListener("lostpointercapture", e => {
+      if (drag?.id === e.pointerId) drag = null;
+      sc.classList.remove("dragging");
+    });
+    sc.addEventListener("pointerup", e => {
+      if (drag?.id !== e.pointerId || drag.moved || drag.view !== state.scopeWindow) return;
+      const i = drag.view.nearest(Math.max(0, Math.min(1, fraction(e))));
+      if (drag.view.ratio(i) < 0 || drag.view.ratio(i) > 1) return;
+      if (e.shiftKey) drag.view.a = i;
+      else if (e.altKey) drag.view.b = i;
+      else {
+        state.playIdx = i;
+        state.playTime = state.axis.times[i];
+      }
+      hideTip();
       renderAll();
     });
+    for (const key of ["a", "b"]) {
+      $("cursor-" + key).onclick = () => {
+        if (!state.frames.length) return;
+        state.scopeWindow[key] = state.playIdx;
+        drawScope();
+      };
+    }
+    $("cursor-clear").onclick = () => {
+      if (!state.frames.length) return;
+      state.scopeWindow.a = state.scopeWindow.b = null;
+      drawScope();
+    };
+    $("scope-reset").onclick = () => {
+      if (!state.frames.length) return;
+      state.scopeWindow.reset();
+      refreshWindow();
+    };
 
     // 批量自动调参弹窗
     $("btn-open-sweep").addEventListener("click", () => {
@@ -1171,6 +1229,10 @@
   function renderAll() {
     if (!state.frames.length) return;
     const idx = Math.max(0, Math.min(state.frames.length - 1, Math.round(state.playIdx)));
+    if (state.scopeWindow.lastPlay !== idx) {
+      if (state.scopeWindow.lastPlay != null) state.scopeWindow.follow(state.axis.times[idx]);
+      state.scopeWindow.lastPlay = idx;
+    }
     updateTelemetry(idx);
     draw3D(idx);
     drawScope();
@@ -1426,12 +1488,20 @@
   // ==========================================
   // 高帧率双线对比示波器
   // ==========================================
+  // 播放和鼠标移动时复用当前视图的列，切换数据、通道或推演结果才重新展开。
+  let scopeCache;
   function getScopeSeries() {
+    const key = state.scopeView + ":" + state.activeCustomCh.join(",");
+    if (scopeCache?.frames !== state.frames || scopeCache.key !== key || scopeCache.sim !== state.simResult) {
+      scopeCache = { frames: state.frames, sim: state.simResult, key, series: buildScopeSeries() };
+    }
+    return scopeCache.series;
+  }
+
+  function buildScopeSeries() {
     const f = state.frames;
     const s = state.simResult && state.simResult.series;
-    const chBar = $("custom-ch-bar");
     if (state.scopeView === "custom" && state.header && state.header.is_v2 && state.header.channels.length) {
-      chBar.classList.remove("hidden");
       const list = [];
       for (const ci of state.activeCustomCh) {
         const ch = state.header.channels[ci];
@@ -1439,7 +1509,7 @@
         list.push({
           name: `${ch.name}${ch.unit ? `(${ch.unit})` : ""}`,
           color: ch.color,
-          data: f.map((x) => (x.ch && x.ch[ci] !== undefined ? x.ch[ci] : 0)),
+          data: f.map((x) => x.ch?.[ci]),
           lw: 1.8,
         });
       }
@@ -1448,7 +1518,6 @@
       }
       return list;
     }
-    chBar.classList.add("hidden");
     if (state.scopeView === "tracking") {
       const list = [
         { name: "目标", color: "#38bdf8", data: f.map((x) => x.target), dash: [4, 3] },
@@ -1481,7 +1550,24 @@
     ];
   }
 
+  function showMeasurement(series) {
+    const view = state.scopeWindow;
+    const channel = series[["tracking", "power"].includes(state.scopeView) ? 1 : 0];
+    const m = view.measure(channel?.data);
+    const label = i => i == null ? "—" : +state.axis.times[i].toFixed(3) + " ms";
+    const text = [];
+    if (view.a != null || view.b != null) text.push("A " + label(view.a), "B " + label(view.b));
+    if (m) {
+      text.push("Δt " + +m.dt.toFixed(3) + " ms");
+      if (m.hz != null) text.push("1/Δt " + +m.hz.toPrecision(5) + " Hz");
+      if (channel) text.push(channel.name + " Δ(B−A) " + (m.dy == null ? "缺测" : +m.dy.toPrecision(5)));
+    } else text.push("滚轮缩放 · 拖动平移 · Shift / Alt + 单击设 A / B");
+    const output = $("scope-reading");
+    output.textContent = output.title = text.join("  ·  ");
+  }
+
   function drawScope() {
+    $("custom-ch-bar").classList.toggle("hidden", state.scopeView !== "custom");
     const { ctx, w, h } = prepCanvas($("canvas-scope"));
     ctx.clearRect(0, 0, w, h);
     ctx.fillStyle = "#0b1017";
@@ -1493,9 +1579,14 @@
     const ph = h - padT - padB;
     const series = getScopeSeries();
 
+    const view = state.scopeWindow;
+    showMeasurement(series);
+    const first = state.axis.at(view.start);
+    const lo = first + (state.axis.times[first] < view.start ? 1 : 0);
+    const hi = state.axis.at(view.start + view.span);
     let minV = Infinity, maxV = -Infinity;
     for (const sr of series) {
-      for (let i = 0; i < sr.data.length; i++) {
+      for (let i = lo; i <= hi; i++) {
         const v = sr.data[i];
         if (!Number.isFinite(v)) continue;
         if (v < minV) minV = v;
@@ -1511,7 +1602,7 @@
       minV -= margin; maxV += margin;
     }
 
-    const toX = (i) => padL + state.axis.ratio(i) * pw;
+    const toX = (i) => padL + view.ratio(i) * pw;
     const toY = (v) => padT + (1 - (v - minV) / (maxV - minV)) * ph;
 
     // 网格与 Y 轴刻度
@@ -1532,11 +1623,19 @@
 
     // X 轴时间刻度
     ctx.textAlign = "center";
-    const totalS = state.frames[state.frames.length - 1].t / 1000;
-    for (let g = 0; g <= 5; g++) {
-      const x = padL + (g / 5) * pw;
-      ctx.fillText(`${((g / 5) * totalS).toFixed(1)}s`, x, h - 7);
+    const ticks = Math.max(1, Math.min(5, Math.floor(pw / 90)));
+    const scale = view.span >= 1000 ? 1000 : 1;
+    const digits = view.span / scale < 1 ? 3 : (scale === 1 ? 1 : 2);
+    for (let g = 0; g <= ticks; g++) {
+      const x = padL + (g / ticks) * pw;
+      const time = (view.start + view.span * g / ticks) / scale;
+      ctx.textAlign = g === ticks ? "right" : g === 0 ? "left" : "center";
+      ctx.fillText(time.toFixed(digits) + (scale === 1 ? "ms" : "s"), x, h - 7);
     }
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(padL, padT, pw, ph);
+    ctx.clip();
 
     // 平行宇宙生效区域背景高亮
     const fx = toX(state.forkIdx);
@@ -1549,13 +1648,12 @@
       ctx.strokeStyle = sr.color;
       ctx.lineWidth = sr.lw || 1.6;
       if (sr.dash) ctx.setLineDash(sr.dash);
-      if (!sr.data.some(Number.isFinite)) { ctx.restore(); continue; }
       ctx.beginPath();
       state.axis.trace(sr.data, pw, (i, move) => {
         const x = toX(i), y = toY(sr.data[i]);
         if (move) ctx.moveTo(x, y);
         else ctx.lineTo(x, y);
-      });
+      }, view);
       ctx.stroke();
       ctx.restore();
     }
@@ -1589,6 +1687,16 @@
       ctx.lineTo(hx, padT + ph);
       ctx.stroke();
     }
+    for (const [key, color] of [["a", "#38bdf8"], ["b", "#f0abfc"]]) {
+      if (view[key] == null) continue;
+      const x = toX(view[key]);
+      if (x < padL || x > w - padR) continue;
+      ctx.fillStyle = color;
+      ctx.fillRect(x - 1, padT, 2, ph);
+      ctx.textAlign = x > w - padR - 16 ? "right" : "left";
+      ctx.fillText(key.toUpperCase(), x + (ctx.textAlign === "right" ? -3 : 3), padT + (key === "a" ? 11 : 23));
+    }
+    ctx.restore();
   }
 
   function updateTooltip(mx, my) {
@@ -1599,7 +1707,7 @@
       return;
     }
     const series = getScopeSeries();
-    const lines = [`<strong>t = ${(state.frames[idx].t / 1000).toFixed(3)}s</strong>`];
+    const lines = ["<strong>t = " + state.frames[idx].t.toFixed(3) + " ms</strong>"];
     for (const s of series) {
       lines.push(`<span style="color:${s.color}">■</span> ${escaped(s.name)}: ${s.data[idx]?.toFixed(2) ?? "未记录"}`);
     }
@@ -1690,6 +1798,17 @@
       ctx.beginPath();
       ctx.arc(x, tracks[3].y + tracks[3].h / 2, ev.kind === "trigger" ? 4.5 : 3.2, 0, Math.PI * 2);
       ctx.fill();
+    }
+
+    const view = state.scopeWindow;
+    if (view.span < state.axis.duration) {
+      const x = padL + pw * view.start / state.axis.duration;
+      const width = Math.max(1, pw * view.span / state.axis.duration);
+      ctx.fillStyle = "rgba(56,189,248,.09)";
+      ctx.fillRect(x, 2, width, h - 4);
+      ctx.strokeStyle = "#38bdf8";
+      ctx.lineWidth = 1;
+      ctx.strokeRect(x, 2, width, h - 4);
     }
 
     // 分叉点金色菱形竖线

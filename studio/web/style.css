@@ -541,17 +541,33 @@ html, body {
 .roadmap-list strong { color: var(--gold); }
 
 /* V2.0 自定义通道勾选栏与编辑器 */
-.custom-ch-bar {
-  position: absolute;
-  top: 6px;
-  left: 56px;
-  right: 16px;
+#canvas-scope { touch-action: none; cursor: crosshair; }
+#canvas-scope.dragging { cursor: grabbing; }
+.scope-tools, .custom-ch-bar {
   display: flex;
-  flex-wrap: wrap;
+  align-items: center;
+  flex: none;
   gap: 5px;
-  pointer-events: auto;
-  z-index: 6;
+  padding: 3px 8px;
+  overflow-x: auto;
+  white-space: nowrap;
+  font: 11px var(--font-mono);
+  color: var(--text-dim);
 }
+.scope-tools button {
+  font: inherit;
+  color: var(--text);
+  background: var(--bg-elevated);
+  padding: 2px 6px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  cursor: pointer;
+}
+.scope-tools button:hover { border-color: currentColor; }
+#cursor-a { color: #38bdf8; }
+#cursor-b { color: #f0abfc; }
+#scope-reading { user-select: text; }
+.custom-ch-bar .ch-pill { flex-shrink: 0; }
 
 .ch-pill {
   font-size: 10.5px;

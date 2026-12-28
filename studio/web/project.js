@@ -90,8 +90,9 @@ function projectEditor(state, apply) {
   };
   $("project-save").onclick = () => {
     const config = state.meta.project;
+    const {start, span, a:cursorA, b:cursorB} = state.scopeWindow;
     const view = {fork:state.forkIdx, mode:state.simMode, checkpoint:$("chk-use-checkpoint").checked,
-      scope:$("sel-replay-scope").value, tab:state.scopeView, channels:state.activeCustomCh};
+      scope:$("sel-replay-scope").value, tab:state.scopeView, channels:state.activeCustomCh, window:{start, span, a:cursorA, b:cursorB}};
     const data = {format:"mandomproj/1", source:state.source, config, project_hash:state.meta.project_hash, view};
     const url = URL.createObjectURL(new Blob([JSON.stringify(data)], {type:"application/json"}));
     const a = document.createElement("a");

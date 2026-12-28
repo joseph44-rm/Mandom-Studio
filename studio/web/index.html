@@ -210,9 +210,16 @@
                     <span class="lg gold">分叉点</span>
                   </div>
                 </div>
+                <div class="scope-tools">
+                  <button id="cursor-a" title="在播放头设置 A，也可 Shift + 单击波形">设 A</button>
+                  <button id="cursor-b" title="在播放头设置 B，也可 Alt + 单击波形">设 B</button>
+                  <button id="cursor-clear">清除</button>
+                  <button id="scope-reset">全览</button>
+                  <output id="scope-reading"></output>
+                </div>
+                <div id="custom-ch-bar" class="custom-ch-bar hidden"></div>
                 <div class="canvas-wrap">
                   <canvas id="canvas-scope"></canvas>
-                  <div id="custom-ch-bar" class="custom-ch-bar hidden"></div>
                   <div id="scope-tooltip" class="scope-tooltip hidden"></div>
                 </div>
               </div>
