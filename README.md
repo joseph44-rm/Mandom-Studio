@@ -43,13 +43,12 @@
 | **极简 C99 车端 SDK** | 零 `malloc`、零 OS 依赖、零 HAL 耦合；提供 `-DMANDOM_ENABLE=0` 编译期总开关（经 GCC 验证生成代码静态 `.bss`/`.data` 为 **0 字节**）及临界区保护钩子。 |
 | **V1.0 / V2.0 双格式协议** | V1.0 固定 **96 B/帧**（完整 RM 电机/IMU/视觉/裁判系统字段）；V2.0 自描述自定义通道（`1~32` 通道、UTF-8 名称与单位安全截断/去重），如 5 通道仅 **26 B/帧**，**省 73% RAM**。 |
 | **原子触发与多故障保留** | 统一采用“先写带故障标志的当前帧，再触发冻结”规则；提供原子接口 `Mandom_PushAndTrigger()` / `MandomSchema_PushAndTrigger()`，杜绝触发下标偏移与零补录丢帧，保留全部并发故障位并锁定首次原因。 |
-| **Checkpoint 与回放自检** | 定义 128B `MandomCheckpoint_t`（明确 `pre_step` 控制步执行前语义）及可选 `MCKP` 尾部扩展块；统一自检、影子回放、闭环推演与参数扫描的状态恢复逻辑，支持区分“完整日志内选起点”与“日志文件被截断”。 |
+| **Checkpoint 与回放自检** | 定义 128B `MandomCheckpoint_t`（`pre_step` 控制步执行前语义）及可选 `MCKP` 扩展块；统一自检、回放、推演与扫参的状态恢复逻辑，报告完整展示日志/代码/参数指纹、快照有效性、零状态预热与**第一处分歧帧**；仅 `MandomAlgoState_t` 显式字段可恢复（提供隐藏 `static` 状态失效反例）。 |
 | **分层流水线记录规范** | 规范区分：控制器实际输入 → 原始未限幅输出 (`aux[1]`) → 限幅输出 (`aux[2]`) → 功率限制输出 (`cmd_out`) → 安全保护输出 (`aux[3]`) → 执行器实际指令 (`aux[4]`) → 反馈与使能状态，确保算法复现与保护逻辑可独立验证。 |
-| **MXPT 可靠非阻塞导出** | 适配 STM32 USB CDC / UART DMA 异步传输：分包序号 + 每包 CRC16 + 重试退避 + `BUSY` 超时 + DMA `tx_hw_pending` 释放保护 + PC 端 `StreamDeframer` 拆粘包；**仅当收到整包 CRC 确认 `ACK(0xFFFF)` 后才允许清空黑匣子**。 |
-| **独立收黑匣子界面 & CLI** | 左侧栏独立 **【收黑匣子】** 入口（`pyserial` 可选依赖），支持枚举 COM 口、实时收包进度条/重传日志、自动落盘至 `samples/captures/` 并**自动跳转【调试台】打开**；同步提供命令行模式 `serial_receiver.py`。 |
-| **零依赖 3D 机械模型叠影** | 纯 JS 解析二进制/ASCII **`.stl`** 与 **`.obj`**（零外部库、`IndexedDB` 本地保存），支持**底座 + 运动件**双槽位绑定 V1/V2 通道，直观叠加“**红色真实历史 vs 绿色平行宇宙幽灵车**”；高面数自动抽样/切线框（仅作可视化回放，不参与物理仿真）。 |
-| **独立桌面工作台 + 热编译** | Python 3.10+ 纯标准库后端 + 原生离线 Web UI（核心功能零 `pip install`）；专属端口 `19660`（自动避开 `8765` 等仿真端口）+ 无地址栏独立应用窗口；支持 SHA256 内容指纹绑定日志与内置 GCC 热编译沙盒。 |
-| **防误导评价与辨识隔离** | 系统辨识严格限制在分叉点之前（杜绝未来数据泄漏）；按分析区间隔离时间断层与 `uint32` 时间戳回绕检测；V2 未记录的 P/I/D 分量标记为未记录，不误作 `0` 参与误差评价；拦截全零增益等投机调参结论。 |
+| **MXPT 原子落盘后确认** | 严格按 `收齐 → 整包校验 → 同目录临时文件 fsync + os.replace 原子落盘 → 发送 ACK(0xFFFF)` 四阶段提交；支持 `NACK(missing_seq)` 缺包回退重传、有界会话表幂等重传确认及 v1.1 21-bit 整包摘要冲突拦截，磁盘满/短写/取消自动保存均绝不误放行清空车端。 |
+| **独立收黑匣子界面 & CLI** | 左侧栏独立 **【收黑匣子】** 入口（`pyserial` 可选依赖），支持枚举 COM 口、实时收包进度/重传日志、内存暂存手动补救落盘并跳转【调试台】；同步提供命令行模式 `serial_receiver.py`。 |
+| **零依赖 3D 机械模型叠影** | 纯 JS 解析二进制/ASCII **`.stl`** 与 **`.obj`**（零外部库、`IndexedDB` 本地保存），支持**底座 + 运动件**双槽位绑定 V1/V2 通道，直观叠加“**红色真实历史 vs 绿色推演幽灵车**”（仅作可视化回放，不参与物理仿真）。 |
+| **三类推演证据严格分离** | 明确区分 **开环影子回放**（固定历史输入）、**沿用本次历史扰动的条件推演**（分叉前辨识 + 注入分叉后反算残差）与 **独立闭环预测**（分叉后零实测反馈读取、零残差注入），防止将残差重演直接当作独立预测证据。 |
 
 ---
 
@@ -64,29 +63,33 @@ flowchart LR
     E --> F["Mandom-Studio 独立工作台 (.mandom)"]
     F --> G["原始算法一致性自检 (SHA256 绑定)"]
     G --> H{"修改 C 控制代码或参数"}
-    H --> I["开环影子重演 (真实历史输入)"]
-    H --> J["局部闭环平行宇宙 (在线辨识 + RK4)"]
-    I --> K["对比评估 / 批量自动调参"]
+    H --> I["开环影子回放 (固定历史输入)"]
+    H --> J["条件闭环推演 (沿用历史反算残差)"]
+    H --> M["独立闭环预测 (零分叉后实测反馈)"]
+    I --> K["证据分离对比 / 批量自动调参"]
     J --> K
-    K --> L["实车验证与案例沉淀"]
+    M --> K
+    K --> L["单轴台架 / 实车 A-B 组独立复测"]
 ```
 
-> **核心理念**：Real-to-Sim-to-Real——不是用理想物理引擎去“想象”机器人怎么坏，而是把真车翻车前后的完整现场切片带回电脑，先证明“原代码能重现原输出”，再在同一个真实扰动下回答“如果当时这么写，会不会稳住”。
+> **证据边界说明**：开环回放受限于历史传感器输入固定不变；条件闭环推演注入了由实测数据反算的残差（可能混合建模误差、测量噪声与随控制改变的接触力）；独立闭环预测不读取分叉后实测反馈，仅反映分叉前拟合的低阶线性模型。三者用于离线缩小排障与调参范围，最终有效性必须以独立实车复测为准。
 
 ---
 
 ## 与同类开源工具对比
 
-Mandom-Studio 的设计深受 **Betaflight Blackbox**、**PlotJuggler**、**Foxglove Studio**、**Rerun.io** 与 **rm-controls** 等优秀开源项目启发，但聚焦于截然不同的工程切口：
+以下对照基于各项目公开文档与仓库说明整理（截至 2026 年 12 月）。凡在公开说明中未找到明确依据的项目均标为 **`未核实`**（不代表对方未在分支或未公开代码中实现）：
 
-| 维度 | VOFA+ / J-Scope | Betaflight Blackbox / PIDtoolbox | PlotJuggler / Foxglove / Rerun.io | **Mandom-Studio** |
-| :--- | :---: | :---: | :---: | :---: |
-| 脱离数据线现场录制黑匣子 | ❌ | ✅ | △（多依赖上位机/SD） | **✅ 静态 SRAM 环形冻结** |
-| 极低开销直入 STM32 裸机 / FreeRTOS | △（仅串口流） | △（偏飞控固件生态） | ❌（偏 ROS / Linux） | **✅ 纯 C99 零 malloc SDK** |
-| 异步 DMA/USB 断线防丢可靠导出 | ❌ | △ | ❌ | **✅ MXPT 分包 + 整包 ACK 确认** |
-| 截取中间段精确恢复控制器状态 | ❌ | ❌ | ❌ | **✅ 128B `pre_step` Checkpoint** |
-| 工作台内直接改 C 代码热编译对比 | ❌ | ❌ | ❌ | **✅ GCC 热编译 + 影子/闭环推演** |
-| 零第三方依赖、完全离线中文桌面端 | △ | △ | ❌ | **✅ Python 标准库 + 原生 Web UI** |
+| 项目 | 车端触发记录 | 掉电恢复 | 用历史输入重跑算法 | 从快照恢复状态 | 模型推演 | 实车复测 | 三维显示 |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| **[AdvantageKit](https://docs.advantagekit.org/workflows/traditional-replay/) + [AdvantageScope](https://docs.advantagescope.org/tab-reference/3d-field/)** | 持续记录全量周期 I/O 至 `.wpilog`；MCU 环形触发前后窗 **未核实** | 流式写盘，突发掉电提交恢复机制 **未核实** | **支持**（`Traditional Replay` / `Replay Watch` 改代码自动重放并排对比 `RealOutputs` 与 `ReplayOutputs`，文档明确说明历史输入固定的限制） | 默认从日志起点重跑程序，中段控制器快照恢复 **未核实** | 支持接入 WPILib 仿真模型；从运行日志自动辨识并局部反事实推演 **未核实** | **支持**（广泛应用于 FRC 实车赛事闭环） | **支持**（3D Field 场地、自定义 CAD 模型、轨迹带与半透明 Ghost 幽灵车） |
+| **[HIL Flight-Control Testbed](https://github.com/tunishi/hil-flight-testbed)** | PC `bridge` 在 100 Hz 场景中记录并注入传感器故障；板载独立环形触发黑匣子 **未核实** | 展示飞行中复位 STM32F411 后滤波器空中重对齐；存储介质掉电恢复 **未核实** | **支持**（STM32 与 PC `ctypes` 共用同一纯 C 控制核心，固定 YAML 故障场景逐拍 SIL/HIL 回归） | 提及无扰切入与空中重对齐；离线截取中段从快照恢复状态 **未核实** | **支持**（联机 FlightGear/JSBSim 物理模型与 6 类独立种子传感器误差/故障模型） | **已公开板载 HIL 实测**（STM32F411 26 次飞行定时与延迟报告）；真机实飞 **未核实** | **支持**（FlightGear 3D 视图及 PyQt6 双姿态仪真值/估计并排对比） |
+| **[CAT_BSP (`H7_BSP`)](https://github.com/MermaidFAR/H7_BSP)** | **支持**（W25Q64JV + FlashDB TSDB 记录，崩溃归档后标记冻结，停机虚拟 FAT16 导出） | **支持系统复位保留**（4 KiB `.noinit_crash` 带 CRC32 归档至 Flash；文档注明归档前断电可能丢失 RAM 记录） | 未核实 | 支持 Seqlock 健康快照与 KVDB 参数保存；用于离线重跑算法的控制器状态快照 **未核实** | 板载功率控制内置方向遗忘 RLS 在线参数辨识与 SysID 激励说明；PC 离线改码闭环推演 **未核实** | **支持**（面向达妙 DM-MC02 / STM32H723 RoboMaster 主控板与多类电机驱动） | 未核实（公开文档使用 EricTool 曲线遥测与 SystemView） |
+| **[SirinEmbedOS Blackbox](https://github.com/MiSAKASiRiN/SirinEmbedOS/blob/main/Source/Services/Blackbox/README.md)** | 提供 W25Q128 12 MiB 循环扇区异步队列 `Append` 与游标读回；文档明确未提供锁定事故快照触发冻结 | **支持已提交记录恢复**（先写记录体读回、再写 `commit` 标记读回，重启扫描 `generation` 跳过残片；明确未提交 RAM 队列掉电丢失） | 未核实 | 未核实 | 未核实 | 公开了 Cortex-M7 内存预算与扇区机制，并注明持续写入速率需实板验证；整车控制复测 **未核实** | 未核实 |
+| **[Scrutiny Debugger](https://scrutinydebugger.com/guide-introduction.html)** | **支持**（`Embedded Graph` 在 MCU 环形缓冲中按触发条件、保持时间与 `0%~100%` 触发位置采集前后窗口） | 未核实（基于 RAM 缓冲与在线链路回传） | 未核实（侧重固件插桩在线变量观测与写内存调参） | 未核实 | GUI 支持 `Math` 派生表达式；动力学模型闭环推演 **未核实** | **支持**（无断点插桩，经串口/CAN/UDP/Wi-Fi 连接真实运行中的 MCU） | 未核实（公开文档以时域曲线与变量树为主） |
+| **[FPVPIDlab](https://github.com/eddycek/fpvpidlab)** | 依赖 Betaflight 飞控自带板载 Flash/SD Blackbox 记录并经 MSP 下载 | 依赖 Betaflight 存储介质；调参前后自动保存飞控配置快照供一键回滚 | 侧重频谱、阶跃响应与 Wiener 反卷积分析；上位机重跑飞控 C 控制源码 **未核实** | 支持飞控参数配置快照备份与恢复；中段控制器内部积分/滤波器状态恢复 **未核实** | **支持**（由飞行日志做系统辨识、反卷积阶跃响应与 `what-if` 参数响应预估） | **支持**（两架次标准闭环：首飞分析下发参数，次飞采集新日志做收敛验证） | 未核实（公开架构文档以频谱与响应图表为主） |
+| **[Robot Black Box](https://github.com/Anushkas-333/robot-blackbox)** | **支持**（ESP32-S3 自适应阈值检测力矩突变，保留前 256 + 后 768 点窗口并用板载 INT8 模型评分） | **支持受控复位恢复**（Flash 校验和 + 末尾写 `commit` 标记，PC 校验确认后才回收；实测复位恢复 11 窗口与半写跳过，明确不等同欠压掉电验证） | **支持输入回放基准**（将预录 1 kHz KUKA 力矩流经 USB 重放至板端核对丢样与评分一致性；文档声明该原型不控制机器人） | 未核实 | 板载运行五特征 / CNN INT8 碰撞评分模型；控制器动力学推演 **未核实** | **已公开 ESP32-S3 实板测试日志**（预录制力矩回放、复位恢复与优先级回传；实机在线传感器闭环标注暂缓） | 未核实 |
+| **Mandom-Studio（本项目）** | **支持（本机 GCC 验证）**：C99 静态 SRAM 环形缓冲 + 原子 `PushAndTrigger` 前后窗冻结 | **不支持车端掉电恢复**（车端用易失 SRAM，断电即丢；仅在 PC 导出端实现临时文件 `fsync` + 原子改名落盘后才回 `ACK(0xFFFF)` 清空车端） | **支持**：车端与 PC 共用 `mandom_algo_api.h` 纯 C 逻辑，GCC 热编译执行一致性自检与开环影子回放 | **支持（仅限显式状态）**：128B `pre_step` `MCKP` 恢复 `MandomAlgoState_t` 与 `user_mem[8]`；C 隐藏 `static`/全局变量无法恢复 | **支持（低阶线性，证据分离）**：分叉前数据辨识，区分“历史残差条件推演”与“零未来反馈独立预测”；不覆盖强非线性接触物理 | **尚未执行**（已完成软件与 C/Python 模拟串口验证，交付[单轴台架双组方案](docs/单轴台架双组验证实验方案.md)，待真机实测） | **支持（仅外观回放）**：Canvas 简模及零依赖 `.stl`/`.obj` 底座+运动件红绿叠影，不参与物理仿真 |
 
 ---
 
@@ -191,35 +194,41 @@ void Blackbox_BackgroundTask(uint32_t now_ms)
 Mandom-Studio/
 ├── README.md                          # 中文总览与快速上手
 ├── 启动工作台.bat                      # Windows 一键启动独立桌面应用（端口 19660）
-├── docs/                              # 中文工程文档与协议规范
+├── .github/workflows/ci.yml           # Ubuntu + Windows 跨平台全新检出 CI 流水线
+├── docs/                              # 中文工程文档、协议规范与台架方案
 │   ├── 架构设计与RM工程对齐.md
 │   ├── 黑匣子二进制协议规范.md
-│   └── 车端接入指南.md
+│   ├── 车端接入指南.md
+│   └── 单轴台架双组验证实验方案.md    # 单轴台架 A/B 双组盲测规程与空白记录表（状态：未执行）
 ├── sdk/c/                             # 车端嵌入式 C99 黑匣子 SDK（零 malloc）
 │   ├── mandom_blackbox.h / .c         # V1.0 96B 定长环形缓冲、原子触发、MCKP 导出与 CRC16
 │   ├── mandom_schema.h / .c           # V2.0 自描述自定义通道 SDK（1~32 通道）
-│   ├── mandom_export.h / .c           # MXPT 非阻塞可靠分包导出状态机（DMA/USB 异步安全）
+│   ├── mandom_export.h / .c           # MXPT v1.1 非阻塞可靠分包导出状态机（含整包摘要与缺包退回）
 │   ├── mandom_algo_api.h              # 车端与 PC 端同源纯逻辑控制接口规范
-│   └── examples/                      # RoboMaster 可编译参考控制算法
+│   └── examples/                      # RoboMaster 可编译参考控制算法与反例
 │       ├── gimbal_yaw_algo.c          # 云台 Yaw 自瞄切目标控制
 │       ├── chassis_power_algo.c       # 全向底盘 60J 缓冲能量防超功率控制
-│       └── dm4310_mit_algo.c          # 达妙 DM4310 MIT 关节抗冲击控制
+│       ├── dm4310_mit_algo.c          # 达妙 DM4310 MIT 关节抗冲击控制
+│       └── unrecorded_static_bug_algo.c # 隐藏 C static 滤波器状态导致快照恢复失败的反例与修复对照
 ├── studio/                            # PC 端 Mandom-Studio 核心引擎与离线界面
-│   ├── server.py                      # 本地 HTTP API、代码生成器与独立窗口启动器
+│   ├── server.py                      # 本地 HTTP API、溯源信息生成、代码生成器与独立窗口启动器
 │   ├── blackbox_codec.py              # .mandom V1/V2/MCKP 编解码器（与 C SDK 字节级一致）
-│   ├── reliable_rx.py                 # PC 端 MXPT 接收重组器与 StreamDeframer 拆粘包解析
-│   ├── serial_receiver.py             # 后台串口/USB 可靠收包管理器与独立 CLI 工具（pyserial 可选）
+│   ├── reliable_rx.py                 # PC 端 MXPT v1.1/v1.0 接收重组器与 StreamDeframer 拆粘包解析
+│   ├── serial_receiver.py             # 原子落盘后确认串口收包管理器、有界会话幂等与 CLI 工具
 │   ├── compiler_sandbox.py            # GCC/Clang 自动热编译与加载执行器
-│   ├── sim_engine.py                  # Checkpoint 恢复、一致性自检、辨识与平行宇宙推演引擎
+│   ├── sim_engine.py                  # Checkpoint 恢复、一致性自检、影子回放、条件推演与独立预测引擎
 │   ├── demo_generator.py              # 4 份闭环自洽典型案例样本生成器
 │   └── web/                           # 原生离线中文 UI（index.html / style.css / app.js / model3d.js / icon.svg / manifest）
 ├── samples/                           # 4 份内置 .mandom 样本（收包文件默认存至 samples/captures/）
 └── tests/                             # C99 实编译 + Python 全链路回归测试套件
+    ├── run_all_tests.py               # 跨平台全新检出一键测试入口（自动使用临时目录，零工作区污染）
     ├── test_c_sdk.c                   # V1.0 SDK 边界、原子触发、回绕与 MANDOM_ENABLE=0 测试
     ├── test_schema_sdk.c              # V2.0 自定义通道 SDK 编译与导出测试
     ├── test_reliable_export.c         # MXPT 导出状态机 BUSY 超时、DMA 保护与重试测试
     ├── test_reliable_export_e2e.py    # PC 重启防丢、末包 ACK 隔离、拆粘包端到端测试
     ├── test_capture_ui.py             # 【收黑匣子】视图、串口管理器（807 包重传）与 API 安全测试
+    ├── test_export_manager_interop.py # 落盘早于确认、磁盘满/短写/取消保存、真实 C 状态机互通与冲突保护测试
+    ├── test_evidence_separation.py    # 条件推演 vs 独立预测零未来读取不变性、溯源分歧与隐藏 static 反例测试
     ├── test_checkpoint_consistency.py # 50 个连续起点自检、截断提示、250Hz 降采样与 4 案例一致性
     ├── test_audit_fixes.py            # 一轮审计回归（零静态内存、扫参一致、断层/回绕、防零增益误判）
     ├── test_round2_audit.py           # 二轮审计回归（中文 UTF-8 截断、生成 C 环绕、SHA256 绑定、防未来泄漏）
@@ -254,29 +263,27 @@ Mandom-Studio/
 ### ✅ 已通过本机软件测试与 GCC 15.2 实编译验证
 - [x] **V1.0 / V2.0 C99 SDK**：通过 `-std=c99 -O2 -Wall -Wextra -Werror` 严格编译；`MANDOM_ENABLE=0` 生成代码静态 `.bss` / `.data` 为 **0 字节**；
 - [x] **原子触发与边界保护**：首帧触发、零补录精确下标（`4` 不偏移）、环形回绕、多故障并发位保留、首次原因锁定；
-- [x] **可靠非阻塞分包导出（MXPT）与收黑匣子界面**：`BUSY` 超时、DMA `tx_hw_pending` 释放保护、拒收普通末包 ACK、PC 重启 `NACK(0)` 重传、`StreamDeframer` 拆粘包、幂等 `ACK(0xFFFF)` 确认后 Reset；独立 **【收黑匣子】** 页面与 CLI 接收工具通过 807 包模拟串口（含损坏重传、自动落盘、路径穿越拦截）实测；
-- [x] **零依赖 3D 机械模型叠影**：纯 JS 解析 `.stl`/`.obj`（底座 + 运动件双槽位、V1/V2 通道绑定、旋转缩放、高面数抽样与 `IndexedDB` 持久化），已在浏览器导入真实 `.obj` + `.stl` 完成红绿平行宇宙叠影验证（仅可视化回放，不做物理仿真）；
+- [x] **原子落盘早于完成确认 & 真实 C 状态机互通**：严格按 `收齐 → 校验 → 临时文件 fsync + os.replace → 发送 ACK(0xFFFF)` 提交；807 包磁盘满/权限不足/改名失败/取消自动保存/串口短写、完成 ACK 丢失重复末包幂等、PC 中途重启 `NACK(0)` 退回重传、错误会话过滤及“相同末包但前文不同”摘要冲突拦截全部通过真实编译的 `mandom_export.c` 状态机与模拟串口互通测试；
+- [x] **回放、条件推演与独立预测证据分离**：区分开环影子回放、沿用历史残差的条件推演与零分叉后实测反馈的独立闭环预测（通过属性访问陷阱代理与极端反馈替换不变性断言），并在报告中展示日志/代码/参数指纹、快照有效性、零状态预热、首次分歧帧与未记录 C `static` 变量失效反例；
+- [x] **全新检出一键可复现测试与双平台 CI**：`python tests/run_all_tests.py` 自动检测编译器并在临时目录完成全部 C99 与 Python 测试，零工作区残留；
+- [x] **零依赖 3D 机械模型叠影**：纯 JS 解析 `.stl`/`.obj`（底座 + 运动件双槽位、V1/V2 通道绑定、旋转缩放、高面数抽样与 `IndexedDB` 持久化），已在浏览器导入真实 `.obj` + `.stl` 完成红绿叠影验证（仅可视化回放，不做物理仿真）；
 - [x] **Checkpoint 与一致性自检**：`2.000s~2.049s` 连续 50 个回放起点 **50/50** 全部通过；4 个内置案例均通过原始算法一致性验证；
 - [x] **二轮审计防误导修复**：消除 `identify_plant()` 分叉点后未来数据泄漏、按分析区间隔离时间断层与 `uint32` 回绕检测、中文 UTF-8 1/5/32 通道代码生成实编译、SHA256 改名不变指纹绑定、V2 未记录 P/I/D 不误作 `0` 参与评价、DM4310 `Kp -10%` 越界拦截与全零增益防误判。
 
-### 🚧 待实车联调 / 后续演进（V1.2 ~ V2.0）
-- [ ] **真机闭环验证**：在 STM32F427 / H723 + M3508 真实底盘/云台上完成“异常冻结 → USB/UART DMA 导出 → 一致性复现 → 调参回灌”全流程实测；
+### 🚧 待实车/台架联调与后续演进（V1.2 ~ V2.0）
+- [ ] **单轴台架 A/B 双组实测（未执行）**：按已交付的 [单轴台架双组验证实验方案](docs/单轴台架双组验证实验方案.md) 接入真实 STM32F407 / H723 + GM6020 台架，实测公布超调、稳定时间、峰值电流、控制周期抖动/WCET 与缺帧统计；
+- [ ] **整车多工况验证**：在真实底盘/云台上验证强非线性摩擦、打滑与负载突变下的边界；
 - [ ] **目标平台交叉编译 CI**：补齐 `arm-none-eabi-gcc` 与 Keil Arm Compiler 6 自动化编译检查；
 - [ ] **实时在线调试**：USB CDC / UART 串口实时波形、在线改参下发确认与一键回滚；
 - [ ] **专业示波器进阶**：鼠标滚轮缩放、非均匀真实时间轴、双游标差值、FFT 频谱与 min-max 包络降采样；
 - [ ] **隔离沙盒与持久化**：将用户 C 代码执行移入独立子进程并加超时保护；支持 `.noinit` RAM、看门狗复位恢复、SD 卡与 FRAM 持久化；
 - [ ] **复杂控制拓扑与回归集**：串级 PID / 多轴耦合可插拔动力学模型、多故障案例一键回归对比报告。
 
-### 本地运行回归测试
+### 本地一键运行全量回归测试（支持全新 `git clone` 检出直接运行）
 
 ```bash
-# 运行全部 Python 自动化与端到端回归测试（需已安装 gcc 与 Python 3.10+）
-python tests/test_studio_e2e.py
-python tests/test_capture_ui.py
-python tests/test_checkpoint_consistency.py
-python tests/test_reliable_export_e2e.py
-python tests/test_audit_fixes.py
-python tests/test_round2_audit.py
+# 跨平台单条命令：自动检查依赖、在临时目录编译运行 3 个 C99 测试并依次运行全部 8 个 Python 回归套件（失败返回非零退出码）
+python tests/run_all_tests.py
 ```
 
 ---
@@ -284,8 +291,9 @@ python tests/test_round2_audit.py
 ## 文档导航
 
 * [架构设计与 RM 工程对齐](docs/架构设计与RM工程对齐.md) —— 结合 RoboMaster 规则与电控痛点的系统设计
-* [黑匣子二进制协议规范](docs/黑匣子二进制协议规范.md) —— V1.0 96B、V2.0 自描述、6 阶段流水线与 `MCKP` 扩展块字节级规范
-* [车端接入指南](docs/车端接入指南.md) —— STM32 C 板 / H7 / FreeRTOS 接入、触发写法与可靠导出指南
+* [黑匣子二进制协议规范](docs/黑匣子二进制协议规范.md) —— V1.0 96B、V2.0 自描述、6 阶段流水线、`MCKP` 快照与 `MXPT` v1.1 分包协议规范
+* [车端接入指南](docs/车端接入指南.md) —— STM32 C 板 / H7 / FreeRTOS 接入、可靠导出与禁止隐藏 `static` 状态规范
+* [单轴台架双组验证实验方案](docs/单轴台架双组验证实验方案.md) —— A/B 双组盲测规程与空白实测记录表（**状态：未执行**）
 
 ---
 

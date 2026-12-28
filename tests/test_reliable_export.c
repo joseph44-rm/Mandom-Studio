@@ -13,7 +13,15 @@
 #include "../sdk/c/mandom_export.h"
 #include <assert.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+
+static void make_test_out_path(char *buf, size_t cap, const char *filename)
+{
+    const char *dir = getenv("MANDOM_TEST_OUT_DIR");
+    if (!dir || !dir[0]) dir = "tests";
+    snprintf(buf, cap, "%s/%s", dir, filename);
+}
 
 typedef struct {
     int   busy_once;
@@ -164,7 +172,9 @@ int main(void)
     /* 3. 中断后重新导出（新 session_id，过滤旧会话残留 ACK），并保存真实包流供 Python 验证 */
     uint16_t old_sid = exp.session_id;
     memset(&mock, 0, sizeof(mock));
-    FILE *dump_v1 = fopen("tests/export_v1_packets.bin", "wb");
+    char dump_v1_path[512];
+    make_test_out_path(dump_v1_path, sizeof(dump_v1_path), "export_v1_packets.bin");
+    FILE *dump_v1 = fopen(dump_v1_path, "wb");
     assert(dump_v1 != NULL);
     mock.dump_fp = dump_v1;
     uint32_t t = 1000u;
@@ -226,7 +236,9 @@ int main(void)
     assert(MandomExport_ResetV2IfConfirmed(&exp, &sb) == -1);
     assert(MandomSchema_IsFrozen(&sb) == 1);
 
-    FILE *dump_v2 = fopen("tests/export_v2_packets.bin", "wb");
+    char dump_v2_path[512];
+    make_test_out_path(dump_v2_path, sizeof(dump_v2_path), "export_v2_packets.bin");
+    FILE *dump_v2 = fopen(dump_v2_path, "wb");
     assert(dump_v2 != NULL);
     mock.dump_fp = dump_v2;
     t = 10u;

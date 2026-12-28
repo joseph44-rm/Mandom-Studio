@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import math
 from typing import Dict, Any, List, Tuple, Optional
 
@@ -160,10 +162,13 @@ def identify_plant(
     dt: float,
     robot_type: int,
     fork_index: int,
+    compute_post_fork_residual: bool = True,
 ) -> Dict[str, Any]:
     """
     利用故障前的历史帧做最小二乘系统辨识（使用真实展开时间戳 dt_k）。
-    即使数据不足，也始终返回结构完整的字典（包含 power_model 与 identifiable 字段），防止 KeyError。
+    - 模型系数 (a, b, c) 与功率模型严格只读取分叉点 fork_index 之前的数据；
+    - 当 compute_post_fork_residual=True（条件推演模式）时，反算全程残差 dist[k] 供“沿用本次历史扰动的条件推演”；
+    - 当 compute_post_fork_residual=False（独立预测模式）时，严禁读取任何 k > fork_index 的实测反馈，分叉后 dist[k]=0。
     """
     n = len(frames)
     default_pm = {"k_mech": 0.00032, "k_loss": 0.00000095, "p_idle": 10.0}
@@ -173,6 +178,7 @@ def identify_plant(
         3: (11.5, 2.2, 0.0),     # 关节 MIT rad/s^2 per N·m
     }
     def_a, def_b, def_c = defaults.get(robot_type, (0.08, 4.0, 0.0))
+    res_src = "post_fork_measured_residual" if compute_post_fork_residual else "zero_post_fork_feedback"
 
     if n < 30:
         return {
@@ -181,6 +187,7 @@ def identify_plant(
             "c": def_c,
             "r2": 0.0,
             "dist": [0.0] * n,
+            "residual_source": res_src,
             "power_model": dict(default_pm),
             "label": f"数据过短（仅 {n} 帧 < 30 帧），不建议闭环辨识",
             "identifiable": False,
@@ -188,11 +195,12 @@ def identify_plant(
             "equiv_damping": round(def_b / def_a, 4),
         }
 
-    ts_info = analyze_timestamps(frames, dt)
-    dts = ts_info["dts"]
-
     # 严格禁止未来数据泄漏：模型辨识【只能】使用分叉点 fork_index 之前的数据！
     end_fit = max(0, min(fork_index, n - 1))
+    ts_scope = frames if compute_post_fork_residual else frames[:end_fit + 1]
+    ts_info = analyze_timestamps(ts_scope, dt)
+    dts = ts_info["dts"]
+
     if end_fit < 30:
         return {
             "a": def_a,
@@ -200,6 +208,7 @@ def identify_plant(
             "c": def_c,
             "r2": 0.0,
             "dist": [0.0] * n,
+            "residual_source": res_src,
             "power_model": dict(default_pm),
             "label": f"分叉点前数据不足（仅 {end_fit} 帧 < 30 帧），禁止使用未来数据辨识，已切换为先验模型",
             "identifiable": False,
@@ -270,9 +279,12 @@ def identify_plant(
         label = "最小二乘在线辨识成功"
         identifiable = True
 
-    # 反解全程真实外部扰动加速度序列（使用真实展开 dt_i 与实际执行器指令 actuator_cmd）
+    # 反解残差序列：
+    # - 条件推演模式（compute_post_fork_residual=True）：读取全程实测数据反算残差（可能混入建模误差、噪声及随控制变化的接触力）
+    # - 独立预测模式（compute_post_fork_residual=False）：严禁读取分叉后实测反馈，分叉后残差严格为 0.0
     dist = [0.0] * n
-    for i in range(n - 1):
+    dist_limit = (n - 1) if compute_post_fork_residual else max(0, end_fit - 1)
+    for i in range(dist_limit):
         dt_i = dts[i + 1] if (i + 1) < len(dts) else dt
         if dt_i <= 1e-6 or dt_i > 0.2:
             dist[i] = 0.0
@@ -314,12 +326,86 @@ def identify_plant(
         "c": c,
         "r2": round(r2, 4),
         "dist": dist,
+        "residual_source": res_src,
         "power_model": power_model,
         "label": label,
         "identifiable": identifiable,
         "fit_end_index": end_fit,
         "equiv_inertia": round(1.0 / a, 4),
         "equiv_damping": round(b / a, 4),
+    }
+
+
+def build_provenance_info(
+    frames: List[MandomFrame],
+    sample_rate_hz: int,
+    candidate_code: Optional[str] = None,
+    baseline_code: Optional[str] = None,
+    candidate_params: Optional[Dict[str, Any]] = None,
+    baseline_params: Optional[Dict[str, Any]] = None,
+    log_meta: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """生成用于报告展示的基线代码、参数与日志身份溯源摘要。"""
+    def _short_sha(text: str) -> str:
+        return hashlib.sha256(text.encode("utf-8")).hexdigest()[:12]
+
+    def _canon_params(p: Optional[Dict[str, Any]]) -> str:
+        if not p:
+            return "{}"
+        norm: Dict[str, Any] = {}
+        for k in sorted(p.keys()):
+            v = p[k]
+            if isinstance(v, list):
+                norm[k] = [round(float(x), 6) for x in v]
+            elif isinstance(v, (int, float)):
+                norm[k] = round(float(v), 6)
+            else:
+                norm[k] = v
+        return json.dumps(norm, sort_keys=True, ensure_ascii=False)
+
+    cand_code_str = (candidate_code or "").strip()
+    base_code_str = (baseline_code or "").strip()
+    cand_code_sha = _short_sha(cand_code_str) if cand_code_str else "未提供"
+    base_code_sha = _short_sha(base_code_str) if base_code_str else "未绑定"
+    code_matches = bool(cand_code_str and base_code_str and cand_code_str == base_code_str)
+
+    cand_p_canon = _canon_params(candidate_params)
+    base_p_canon = _canon_params(baseline_params)
+    cand_p_sha = _short_sha(cand_p_canon) if candidate_params is not None else "未提供"
+    base_p_sha = _short_sha(base_p_canon) if baseline_params is not None else "未绑定"
+    params_match = bool(candidate_params is not None and baseline_params is not None and cand_p_canon == base_p_canon)
+
+    changed_keys: List[str] = []
+    if candidate_params is not None and baseline_params is not None:
+        all_keys = sorted(set(candidate_params.keys()) | set(baseline_params.keys()))
+        for k in all_keys:
+            if _canon_params({k: candidate_params.get(k)}) != _canon_params({k: baseline_params.get(k)}):
+                changed_keys.append(k)
+
+    meta = log_meta or {}
+    return {
+        "log_identity": {
+            "filename": meta.get("filename", "内存中帧序列"),
+            "scene_name": meta.get("scene_name", ""),
+            "content_sha256": meta.get("content_sha256", "未计算"),
+            "protocol_version": meta.get("protocol_version", "V2.0" if (frames and frames[0].custom_values is not None) else "V1.0"),
+            "frame_count": len(frames),
+            "sample_rate_hz": sample_rate_hz,
+            "binding_verified": bool(meta.get("binding_verified", False)),
+            "binding_mode": meta.get("binding_mode", "direct_api"),
+        },
+        "baseline_code": {
+            "algo_file": meta.get("algo_file", "未指定"),
+            "baseline_sha256": base_code_sha,
+            "candidate_sha256": cand_code_sha,
+            "matches_baseline": code_matches if base_code_str else None,
+        },
+        "params_identity": {
+            "baseline_sha256": base_p_sha,
+            "candidate_sha256": cand_p_sha,
+            "matches_baseline": params_match if baseline_params is not None else None,
+            "changed_keys": changed_keys,
+        },
     }
 
 
@@ -343,17 +429,12 @@ def _compute_metrics(
 ) -> Dict[str, Any]:
     sl = slice(fork_index, len(frames))
     real_targets = [f.target for f in frames[sl]]
-    real_meas = [f.measure for f in frames[sl]]
-    real_cmds = [f.cmd_out for f in frames[sl]]
-    real_bufs = [f.ref_buffer_energy for f in frames[sl]]
-    real_cutoffs = sum(1 for f in frames[sl] if (f.power_24v_mask & 0x02) == 0)
 
     sim_m = sim_measure[sl]
     sim_c = sim_cmd[sl]
     sim_b = sim_buf_j[sl]
     sim_cutoffs = sum(1 for p in sim_p24v[sl] if (p & 0x02) == 0)
 
-    peak_real_cmd = max((abs(x) for x in real_cmds), default=0.0)
     peak_sim_cmd = max((abs(x) for x in sim_c), default=0.0)
     step_dts = [(dts[fork_index + i] if (dts and (fork_index + i) < len(dts) and dts[fork_index + i] > 0) else dt)
                 for i in range(len(real_targets))]
@@ -387,10 +468,7 @@ def _compute_metrics(
             settle_s = 0.0
         return round(overshoot_pct, 1), round(settle_s * 1000.0, 0)
 
-    real_os, real_settle_ms = calc_overshoot_and_settle(real_targets, real_meas)
     sim_os, sim_settle_ms = calc_overshoot_and_settle(real_targets, sim_m)
-
-    real_rmse = math.sqrt(sum((a - b) ** 2 for a, b in zip(real_targets, real_meas)) / max(1, len(real_meas)))
     sim_rmse = math.sqrt(sum((a - b) ** 2 for a, b in zip(real_targets, sim_m)) / max(1, len(sim_m)))
 
     # 综合控制指标：IAE / ISE / ITAE / 稳态误差 / 目标完成率 / 饱和时间 / 指令变化率
@@ -417,13 +495,81 @@ def _compute_metrics(
     tail_n = max(1, len(sim_m) // 10)
     steady_state_err = sum(abs(real_targets[-tail_n + i] - sim_m[-tail_n + i]) for i in range(tail_n)) / tail_n
 
-    # 控制目标完成率（防零增益控制器骗分！）
-    target_span = abs(real_targets[-1] - real_meas[0]) if real_targets else 0.0
-    actual_progress = abs(sim_m[-1] - sim_m[0]) if sim_m else 0.0
+    # 控制目标完成率（以推演起点状态 sim_m[0] 计算，确保 independent_rollout 完全不读取分叉后实测反馈！）
+    sim_init_m = sim_m[0] if sim_m else 0.0
+    target_span = abs(real_targets[-1] - sim_init_m) if real_targets else 0.0
+    actual_progress = abs(sim_m[-1] - sim_init_m) if sim_m else 0.0
     if target_span > 0.5:
         completion_pct = max(0.0, min(100.0, (1.0 - steady_state_err / max(1e-6, target_span)) * 100.0))
     else:
-        completion_pct = 100.0 if sim_rmse < max(0.1, real_rmse + 0.05) else 0.0
+        completion_pct = 100.0 if sim_rmse < 0.15 else max(0.0, min(100.0, (1.0 - sim_rmse) * 100.0))
+
+    if mode == "independent_rollout":
+        # 独立预测模式：严格禁止读取任何分叉后实测反馈（measure / cmd_out / ref_buffer_energy / power_24v_mask）！
+        zero_gain_fault = (peak_sim_cmd < 1e-3 and target_span > 0.05)
+        min_sim_buf = min(sim_b) if sim_b else 60.0
+        if zero_gain_fault:
+            verdict = "独立预测警告：控制器几乎无有效输出（全零增益/失效），未达成跟踪目标！"
+            verdict_kind = "fail"
+        elif robot_type == 2:
+            if sim_cutoffs == 0 and min_sim_buf >= 10.0 and completion_pct >= 25.0:
+                verdict = (
+                    f"独立闭环预测完成（未读取分叉后实测反馈/零残差）：预测最低缓冲 {min_sim_buf:.1f}J、0 断电，速度目标误差 RMSE={sim_rmse:.3f}。"
+                    "注：未注入未知坡度/打滑残差，需真车复测。"
+                )
+                verdict_kind = "independent_ok"
+            else:
+                verdict = (
+                    f"独立闭环预测告警：预测最低缓冲 {min_sim_buf:.1f}J，断电 {sim_cutoffs} 帧，目标完成率 {completion_pct:.1f}%。"
+                )
+                verdict_kind = "warn"
+        else:
+            if completion_pct < 35.0 and target_span > 1.0:
+                verdict = f"独立预测警告：目标完成率仅 {completion_pct:.1f}%（稳态误差 {steady_state_err:.2f}）！"
+                verdict_kind = "fail"
+            else:
+                verdict = (
+                    f"独立闭环预测完成（未读取分叉后实测反馈/零残差）：预测超调 {sim_os:.1f}%、调节时间 {int(sim_settle_ms)}ms、目标跟踪 RMSE={sim_rmse:.3f}。"
+                    "注：仅反映分叉前辨识的线性模型响应，未包含真实未建模扰动。"
+                )
+                verdict_kind = "independent_ok"
+        return {
+            "mode": mode,
+            "evidence_kind": "independent_model_rollout",
+            "verdict_kind": verdict_kind,
+            "improved": False,
+            "verdict": verdict,
+            "peak_real_cmd": None,
+            "peak_sim_cmd": round(peak_sim_cmd, 2),
+            "real_overshoot_pct": None,
+            "sim_overshoot_pct": sim_os,
+            "real_settle_ms": None,
+            "sim_settle_ms": int(sim_settle_ms),
+            "real_rmse": None,
+            "sim_rmse": round(sim_rmse, 3),
+            "pred_vs_real_rmse": None,
+            "iae": round(iae, 3),
+            "ise": round(ise, 3),
+            "itae": round(itae, 3),
+            "steady_state_err": round(steady_state_err, 3),
+            "tracking_completion_pct": round(completion_pct, 1),
+            "saturation_ms": int(round(sat_s * 1000.0)),
+            "cmd_slew_max": round(slew_max, 1),
+            "energy_proxy": round(energy_proxy, 2),
+            "min_real_buf_j": None,
+            "min_sim_buf_j": round(min_sim_buf, 2),
+            "real_cutoffs": None,
+            "sim_cutoffs": sim_cutoffs,
+        }
+
+    # 非独立预测模式（shadow / closed_loop 条件推演）：读取历史实测序列用于对照
+    real_meas = [f.measure for f in frames[sl]]
+    real_cmds = [f.cmd_out for f in frames[sl]]
+    real_bufs = [f.ref_buffer_energy for f in frames[sl]]
+    real_cutoffs = sum(1 for f in frames[sl] if (f.power_24v_mask & 0x02) == 0)
+    peak_real_cmd = max((abs(x) for x in real_cmds), default=0.0)
+    real_os, real_settle_ms = calc_overshoot_and_settle(real_targets, real_meas)
+    real_rmse = math.sqrt(sum((a - b) ** 2 for a, b in zip(real_targets, real_meas)) / max(1, len(real_meas)))
 
     zero_gain_fault = (
         mode == "closed_loop"
@@ -434,6 +580,7 @@ def _compute_metrics(
 
     min_real_buf = min(real_bufs) if real_bufs else 60.0
     min_sim_buf = min(sim_b) if sim_b else 60.0
+    pred_vs_real_rmse = math.sqrt(sum((a - b) ** 2 for a, b in zip(real_meas, sim_m)) / max(1, len(sim_m)))
 
     verdict = "已生成推演对比"
     verdict_kind = "neutral"
@@ -483,6 +630,7 @@ def _compute_metrics(
 
     return {
         "mode": mode,
+        "evidence_kind": "open_loop_replay" if mode == "shadow" else "conditional_residual_rollout",
         "verdict_kind": verdict_kind,
         "improved": improved,
         "verdict": verdict,
@@ -494,6 +642,7 @@ def _compute_metrics(
         "sim_settle_ms": int(sim_settle_ms),
         "real_rmse": round(real_rmse, 3),
         "sim_rmse": round(sim_rmse, 3),
+        "pred_vs_real_rmse": round(pred_vs_real_rmse, 3),
         "iae": round(iae, 3),
         "ise": round(ise, 3),
         "itae": round(itae, 3),
@@ -823,6 +972,7 @@ def check_replay_consistency(
     use_checkpoint: bool = True,
     scope: str = "select_in_log",
     tolerances: Optional[Dict[str, float]] = None,
+    provenance: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """
     回放一致性自检：与正式影子回放/闭环推演完全共用 _prepare_controller_state()。
@@ -867,6 +1017,7 @@ def check_replay_consistency(
     power_limited_frames = 0
     safety_cutoff_frames = 0
     has_pipeline_fields = False
+    first_divergence: Optional[Dict[str, Any]] = None
 
     # 识别是否真实记录了 PID 分量（V2.0 自定义通道若未记录 P/I/D，则标记为 None 不参与评价！）
     has_pid_terms = any(f.custom_values is None for f in frames[start_index:end_index])
@@ -900,6 +1051,15 @@ def check_replay_consistency(
 
         err_cmd = algo_out.cmd_out - f.cmd_out
         abs_err = abs(err_cmd)
+        if first_divergence is None and abs_err > prof["abs_rmse"]:
+            first_divergence = {
+                "index": k,
+                "timestamp_ms": round(ts_info["unwrapped_us"][k] / 1000.0, 3),
+                "logged_cmd": round(float(f.cmd_out), 4),
+                "replayed_cmd": round(float(algo_out.cmd_out), 4),
+                "abs_err": round(float(abs_err), 4),
+                "threshold": prof["abs_rmse"],
+            }
         cmd_sq += err_cmd * err_cmd
         if has_pid_terms:
             p_sq += (algo_out.p_term - f.p_term) ** 2
@@ -966,10 +1126,20 @@ def check_replay_consistency(
     if not reasons:
         reasons.append(state_info["note"])
 
+    checkpoint_valid = state_info["source"] in ("explicit_checkpoint", "checkpoint_exact", "checkpoint_warmup")
+    zero_state_warmup = state_info["source"] in ("cold_warmup_full", "cold_warmup_truncated", "missing_bridge_frames")
+    prov = provenance if provenance is not None else build_provenance_info(frames, sample_rate_hz, candidate_params=params)
+
     return {
         "level": level,
         "numeric_replay_level": level,
-        "plant_confidence_note": "开环一致性通过仅说明原始控制器可复现，不代表闭环动力学模型在撞击/打滑下绝对准确。",
+        "evidence_kind": "baseline_replay_verification",
+        "plant_confidence_note": "开环一致性通过仅说明原始控制器在已记录历史输入下可复现，不代表闭环动力学模型在撞击/打滑下绝对准确。",
+        "explicit_state_only_note": "仅 MandomAlgoState_t（含 user_mem[8]）中显式保存的状态可从 MCKP 快照恢复；C 内部 static 变量、全局变量或未写入结构体的滤波器历史无法从快照恢复。",
+        "checkpoint_valid": checkpoint_valid,
+        "zero_state_warmup": zero_state_warmup,
+        "first_divergence": first_divergence,
+        "provenance": prov,
         "verdict": verdict,
         "diagnosis": "；".join(reasons),
         "start_index": start_index,
@@ -1008,6 +1178,46 @@ def check_replay_consistency(
     }
 
 
+def _build_evidence_descriptor(mode: str) -> Dict[str, Any]:
+    if mode == "shadow":
+        return {
+            "evidence_kind": "open_loop_replay",
+            "mode_label": "开环影子回放（固定历史实测输入）",
+            "uses_post_fork_feedback": True,
+            "uses_post_fork_residual": False,
+            "exogenous_inputs": [
+                "timestamp_us", "target", "measure", "rate", "ref_power_limit",
+                "ref_power_actual", "ref_buffer_energy", "motor_rpm",
+                "vision_valid", "vision_age_ms", "ctrl_mode",
+            ],
+            "assumption_note": "固定历史传感器反馈重跑新代码，零物理建模误差，但无法反映新控制输出对未来物理状态的闭环影响。",
+        }
+    if mode == "independent_rollout":
+        return {
+            "evidence_kind": "independent_model_rollout",
+            "mode_label": "独立闭环预测（零分叉后实测反馈/零残差）",
+            "uses_post_fork_feedback": False,
+            "uses_post_fork_residual": False,
+            "exogenous_inputs": [
+                "timestamp_us", "target", "ref_power_limit",
+                "vision_valid", "vision_age_ms", "ctrl_mode",
+            ],
+            "assumption_note": "分叉后严格不读取实测反馈与反算残差（d_k=0），仅依靠分叉前拟合的低阶模型与外部目标指令独立推进，用于检验无残差补偿下的纯模型预测能力。",
+        }
+    return {
+        "evidence_kind": "conditional_residual_rollout",
+        "mode_label": "沿用本次历史扰动的条件推演",
+        "uses_post_fork_feedback": True,
+        "uses_post_fork_residual": True,
+        "exogenous_inputs": [
+            "timestamp_us", "target", "ref_power_limit",
+            "vision_valid", "vision_age_ms", "ctrl_mode",
+            "post_fork_residual_d_k",
+        ],
+        "assumption_note": "模型参数仅用分叉前数据拟合，但分叉后注入了由全程实测数据反算的残差 d_k。残差可能包含未建模误差、测量噪声以及随控制改变的接触力/摩擦力，仅代表假设扰动轨迹不变的条件推演，不构成独立预测证据。",
+    }
+
+
 def simulate_counterfactual(
     frames: List[MandomFrame],
     sample_rate_hz: int,
@@ -1021,26 +1231,47 @@ def simulate_counterfactual(
     initial_checkpoint: Optional[Dict[str, Any]] = None,
     use_checkpoint: bool = True,
     scope: str = "select_in_log",
+    initial_plant_state: Optional[Dict[str, float]] = None,
+    provenance: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    """执行开环影子重演（shadow，不依赖辨识）或局部闭环平行宇宙推演（closed_loop）。"""
+    """
+    执行三种严格区分证据边界的离线推演模式：
+    1. shadow：开环影子回放（固定历史输入对比控制器输出，不依赖系统辨识）；
+    2. closed_loop（别名 conditional_residual）：沿用本次历史扰动的条件推演（注入分叉后反算残差）；
+    3. independent_rollout：独立闭环预测（分叉后严格不读取实测反馈与反算残差，d_k=0）。
+    """
     n = len(frames)
     if n == 0:
         raise ValueError("空日志（0 帧），无法执行回放或推演")
+    if mode == "conditional_residual":
+        mode = "closed_loop"
+    if mode not in ("shadow", "closed_loop", "independent_rollout"):
+        mode = "closed_loop"
+
     dt = 1.0 / max(1, sample_rate_hz)
     fork_index = max(0, min(max(0, n - 1), int(fork_index)))
 
     ts_info = analyze_timestamps(frames, dt)
     dts_all = ts_info["dts"]
+    is_independent = (mode == "independent_rollout")
 
-    if mode == "closed_loop":
+    if mode in ("closed_loop", "independent_rollout"):
         if n < 30:
             raise ValueError(f"数据过短（仅 {n} 帧 < 30 帧），无法执行可靠的闭环动力学辨识；请改用开环影子回放或查看原始波形。")
-        plant = plant_cache or identify_plant(frames, dt, robot_type, fork_index)
+        want_res_src = "zero_post_fork_feedback" if is_independent else "post_fork_measured_residual"
+        if plant_cache is not None and plant_cache.get("residual_source") == want_res_src:
+            plant = plant_cache
+        else:
+            plant = identify_plant(
+                frames, dt, robot_type, fork_index,
+                compute_post_fork_residual=(not is_independent),
+            )
     else:
         # 开环影子回放完全独立于系统辨识，支持 1 帧 / 10 帧 / 25 帧等极短日志
         plant = {
             "a": 0.0, "b": 0.0, "c": 0.0, "r2": 0.0,
             "dist": [0.0] * n,
+            "residual_source": "none",
             "power_model": {"k_mech": 0.0, "k_loss": 0.0, "p_idle": 0.0},
             "label": "开环影子回放（跳过动力学辨识）",
             "identifiable": False,
@@ -1056,17 +1287,32 @@ def simulate_counterfactual(
     algo_in = MandomAlgoInput()
     algo_out = MandomAlgoOutput()
 
-    sim_measure: List[float] = [f.measure for f in frames]
-    sim_rate: List[float] = [f.rate for f in frames]
-    sim_cmd: List[float] = [f.cmd_out for f in frames]
-    sim_p: List[float] = [f.p_term for f in frames]
-    sim_i: List[float] = [f.i_term for f in frames]
-    sim_d: List[float] = [f.d_term for f in frames]
-    sim_power: List[float] = [f.ref_power_actual for f in frames]
-    sim_buf_j: List[float] = [f.ref_buffer_energy for f in frames]
-    sim_p24v: List[int] = [f.power_24v_mask for f in frames]
+    # 分叉前片段拷贝自历史帧；independent_rollout 在分叉点之后绝不预填任何实测反馈值！
+    if is_independent:
+        pre = frames[:fork_index]
+        tail_zeros_f = [0.0] * (n - fork_index)
+        tail_p24 = [0x07] * (n - fork_index)
+        sim_measure = [f.measure for f in pre] + list(tail_zeros_f)
+        sim_rate = [f.rate for f in pre] + list(tail_zeros_f)
+        sim_cmd = [f.cmd_out for f in pre] + list(tail_zeros_f)
+        sim_p = [f.p_term for f in pre] + list(tail_zeros_f)
+        sim_i = [f.i_term for f in pre] + list(tail_zeros_f)
+        sim_d = [f.d_term for f in pre] + list(tail_zeros_f)
+        sim_power = [f.ref_power_actual for f in pre] + list(tail_zeros_f)
+        sim_buf_j = [f.ref_buffer_energy for f in pre] + list(tail_zeros_f)
+        sim_p24v = [f.power_24v_mask for f in pre] + list(tail_p24)
+    else:
+        sim_measure = [f.measure for f in frames]
+        sim_rate = [f.rate for f in frames]
+        sim_cmd = [f.cmd_out for f in frames]
+        sim_p = [f.p_term for f in frames]
+        sim_i = [f.i_term for f in frames]
+        sim_d = [f.d_term for f in frames]
+        sim_power = [f.ref_power_actual for f in frames]
+        sim_buf_j = [f.ref_buffer_energy for f in frames]
+        sim_p24v = [f.power_24v_mask for f in frames]
 
-    # 与 check_replay_consistency() 完全统一的状态初始化调用
+    # 与 check_replay_consistency() 完全统一的状态初始化调用（仅读取 < fork_index 的历史帧/快照）
     state, state_info = _prepare_controller_state(
         frames=frames,
         nominal_dt=dt,
@@ -1079,12 +1325,21 @@ def simulate_counterfactual(
         scope=scope,
     )
 
-    # 分叉点初始物理状态
-    cur_pos = frames[fork_index].measure
-    cur_vel = frames[fork_index].rate
-    cur_buf = frames[fork_index].ref_buffer_energy
-    cur_power = frames[fork_index].ref_power_actual
-    prev_pos = frames[fork_index - 1].measure if fork_index > 0 else cur_pos
+    # 分叉点初始物理状态（支持显式指定 initial_plant_state，否则取分叉时刻 fork_index 的瞬时初值）
+    if initial_plant_state is not None:
+        cur_pos = float(initial_plant_state.get("measure", 0.0))
+        cur_vel = float(initial_plant_state.get("rate", 0.0))
+        cur_buf = float(initial_plant_state.get("buffer_energy", 60.0))
+        cur_power = float(initial_plant_state.get("power_actual", 0.0))
+        prev_pos = float(initial_plant_state.get("prev_measure", frames[fork_index - 1].measure if fork_index > 0 else cur_pos))
+        init_p24 = int(initial_plant_state.get("power_24v_mask", 0x07))
+    else:
+        cur_pos = frames[fork_index].measure
+        cur_vel = frames[fork_index].rate
+        cur_buf = frames[fork_index].ref_buffer_energy
+        cur_power = frames[fork_index].ref_power_actual
+        prev_pos = frames[fork_index - 1].measure if fork_index > 0 else cur_pos
+        init_p24 = frames[fork_index].power_24v_mask | 0x07
     cutoff_timer = 0.0
 
     for k in range(fork_index, n):
@@ -1123,17 +1378,19 @@ def simulate_counterfactual(
         if mode == "shadow":
             continue
 
-        # 闭环平行宇宙：推进动力学 + 功率/60J 缓冲能量
+        # 推进动力学 + 功率/60J 缓冲能量
         sim_measure[k] = round(cur_pos, 4)
         sim_rate[k] = round(cur_vel, 4)
         sim_power[k] = round(cur_power, 2)
         sim_buf_j[k] = round(cur_buf, 3)
 
-        p24 = f.power_24v_mask | 0x07
+        base_p24 = init_p24 if is_independent else (f.power_24v_mask | 0x07)
+        p24 = base_p24
+        d_k = 0.0 if is_independent else dist[k]
         if robot_type == 2:
             if cutoff_timer > 0.0:
                 cmd_applied = 0.0
-                p24 = f.power_24v_mask & ~0x02
+                p24 = base_p24 & ~0x02
                 cutoff_timer -= dt_k
             else:
                 cmd_applied = cmd_k
@@ -1144,15 +1401,12 @@ def simulate_counterfactual(
                 cutoff_timer = 0.5
                 p24 &= ~0x02
             sim_p24v[k] = p24
-            # 底盘模型：measure 是速度 (m/s)，一阶惯性 + 真实阻力扰动
-            d_k = dist[k]
             prev_pos = cur_pos
             accel = a * cmd_applied - b * cur_pos - c + d_k
             cur_pos = max(-6.0, min(6.0, cur_pos + accel * dt_k))
             cur_vel = accel
         else:
-            # 旋转关节/云台二阶刚体模型，采用 RK4 四阶龙格库塔积分
-            d_k = dist[k]
+            sim_p24v[k] = p24
             prev_pos = cur_pos
             pos0, vel0 = cur_pos, cur_vel
 
@@ -1167,7 +1421,6 @@ def simulate_counterfactual(
             cur_pos = pos0 + (dt_k / 6.0) * (k1_p + 2.0 * k2_p + 2.0 * k3_p + k4_p)
             cur_vel = vel0 + (dt_k / 6.0) * (k1_v + 2.0 * k2_v + 2.0 * k3_v + k4_v)
 
-            # 物理保护限幅防止发散时 JSON 出现 NaN/Inf
             max_p = 180.0 if robot_type == 1 else 6.0
             max_v = 1200.0 if robot_type == 1 else 45.0
             cur_pos = max(-max_p, min(max_p, cur_pos))
@@ -1187,10 +1440,19 @@ def simulate_counterfactual(
         max_out=float(params.get("max_out", 0.0)),
     )
 
+    checkpoint_valid = state_info["source"] in ("explicit_checkpoint", "checkpoint_exact", "checkpoint_warmup")
+    zero_state_warmup = state_info["source"] in ("cold_warmup_full", "cold_warmup_truncated", "missing_bridge_frames")
+    prov = provenance if provenance is not None else build_provenance_info(frames, sample_rate_hz, candidate_params=params)
+
     return {
         "compile_ms": algo.compile_ms,
         "cache_hit": algo.cache_hit,
         "fork_index": fork_index,
+        "mode": mode,
+        "evidence": _build_evidence_descriptor(mode),
+        "checkpoint_valid": checkpoint_valid,
+        "zero_state_warmup": zero_state_warmup,
+        "provenance": prov,
         "state_info": state_info,
         "plant": {
             "label": plant["label"],
@@ -1198,6 +1460,7 @@ def simulate_counterfactual(
             "a": round(plant["a"], 5),
             "b": round(plant["b"], 4),
             "c": round(plant["c"], 4),
+            "residual_source": plant.get("residual_source", "post_fork_measured_residual"),
             "equiv_inertia": plant["equiv_inertia"],
             "equiv_damping": plant["equiv_damping"],
         },

@@ -29,6 +29,11 @@ extern "C" {
 #define MANDOM_PKT_OVERHEAD     (MANDOM_PKT_HEADER_SIZE + MANDOM_PKT_FOOTER_SIZE)
 #define MANDOM_PKT_MAX_PAYLOAD  128u
 
+/** 分包头部标志位（兼容 V1.0：bit0=SOF, bit1=EOF；V1.1 新增 bit2 携带 21-bit 整包摘要） */
+#define MANDOM_PKT_FLAG_SOF        0x01u
+#define MANDOM_PKT_FLAG_EOF        0x02u
+#define MANDOM_PKT_FLAG_HAS_DIGEST 0x04u
+
 /** 协议消息类型 */
 typedef enum {
     MANDOM_MSG_DATA  = 1, /**< MCU -> PC：黑匣子数据包 */
@@ -60,12 +65,12 @@ typedef enum {
 typedef struct MANDOM_PACKED {
     char     magic[4];      /**< "MXPT" */
     uint8_t  msg_type;      /**< MandomMsgType_t */
-    uint8_t  flags;         /**< bit0=首包(SOF), bit1=末包(EOF) */
+    uint8_t  flags;         /**< bit0=SOF, bit1=EOF, bit2=HAS_DIGEST, bit3..7=整包摘要高5位 */
     uint16_t session_id;    /**< 会话 ID（每次重新导出递增，过滤旧会话残留 ACK） */
     uint16_t seq;           /**< 当前包序号 (0 .. total_packets-1) */
     uint16_t total_packets; /**< 总包数 */
     uint16_t payload_len;   /**< 本包有效载荷长度 */
-    uint16_t reserved;      /**< 对齐保留 */
+    uint16_t reserved;      /**< V1.1: 整包 FNV-1a 21-bit 摘要低16位（旧版 V1.0 固定为 0） */
 } MandomPacketHeader_t;
 
 #pragma pack(pop)
@@ -125,10 +130,12 @@ typedef struct {
     uint32_t               snap_write_idx;
     uint32_t               snap_trig_idx;
     uint8_t                snap_trig_reason;
-    uint16_t               stream_crc;    /**< 整个 .mandom 主体流的 CRC16 */
-    uint32_t               main_bytes;    /**< Header + [Desc] + Frames + 4B Footer */
-    uint32_t               ckpt_bytes;    /**< 可选 MCKP 块总字节数 */
-    uint8_t                last_err;      /**< 错误码：0=无,1=TX超时/错误,2=ACK超时,3=重试耗尽,4=ABORT,5=持续BUSY超时 */
+    uint16_t               stream_crc;       /**< 整个 .mandom 主体流的 CRC16 */
+    uint32_t               stream_digest21;  /**< 覆盖主体 + MCKP 全字节流的 21-bit FNV-1a 摘要 */
+    uint32_t               main_bytes;       /**< Header + [Desc] + Frames + 4B Footer */
+    uint32_t               ckpt_bytes;       /**< 可选 MCKP 块总字节数 */
+    uint8_t                rewind_count;     /**< 因 PC 端缺少前置包退回重传的次数（受 max_retries 限制） */
+    uint8_t                last_err;         /**< 错误码：0=无,1=TX超时/错误,2=ACK超时,3=重试耗尽,4=ABORT,5=持续BUSY超时 */
 } MandomExporter_t;
 
 /** 获取推荐默认配置 */

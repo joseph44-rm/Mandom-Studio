@@ -13,7 +13,15 @@
 #include "../sdk/c/mandom_blackbox.h"
 #include <assert.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+
+static void make_test_out_path(char *buf, size_t cap, const char *filename)
+{
+    const char *dir = getenv("MANDOM_TEST_OUT_DIR");
+    if (!dir || !dir[0]) dir = "tests";
+    snprintf(buf, cap, "%s/%s", dir, filename);
+}
 
 static int file_write_cb(const void *data, size_t len, void *user_ctx)
 {
@@ -65,7 +73,8 @@ static void test_ring_wrap_and_export(void)
     assert(Mandom_IsFrozen(&bb) == 1);
     assert(bb.count == 200u);
 
-    const char *out_path = "tests/c_sdk_smoke.mandom";
+    char out_path[512];
+    make_test_out_path(out_path, sizeof(out_path), "c_sdk_smoke.mandom");
     FILE *fp = fopen(out_path, "wb");
     assert(fp != NULL);
     int32_t written = Mandom_ExportStream(&bb, file_write_cb, fp);

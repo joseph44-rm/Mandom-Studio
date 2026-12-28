@@ -10,8 +10,10 @@ __pycache__/
 *.pyc
 .pytest_cache/
 
-# 沙盒热编译临时目录与测试输出
+# 沙盒热编译临时目录、串口接收目录与测试输出
 studio/.sandbox_build/
+samples/captures/*.mandom
+samples/captures/*.part
 tests/*.mandom
 tests/*.bin
 

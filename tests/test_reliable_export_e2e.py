@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import os
 import struct
 import sys
 from pathlib import Path
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
+TEST_OUT_DIR = Path(os.environ.get("MANDOM_TEST_OUT_DIR") or (ROOT_DIR / "tests"))
 sys.path.insert(0, str(ROOT_DIR / "studio"))
 
 from blackbox_codec import decode_mandom
@@ -35,7 +37,7 @@ def _dedupe_by_seq(pkts: list[bytes]) -> list[bytes]:
 
 def main() -> None:
     # 1. V1.0 + MCKP Checkpoint 真实分包流（含模拟位翻转 NACK、重复包幂等）
-    v1_pkts_all = _read_dumped_packets(ROOT_DIR / "tests" / "export_v1_packets.bin")
+    v1_pkts_all = _read_dumped_packets(TEST_OUT_DIR / "export_v1_packets.bin")
     v1_pkts = _dedupe_by_seq(v1_pkts_all)
     rx = ReliableStreamReceiver()
 
@@ -67,7 +69,7 @@ def main() -> None:
     print(f"[PASS] V1.0 + MCKP 可靠分包重组与 CRC16 校验通过（{len(v1_pkts)} 包）")
 
     # 2. V2.0 自描述格式真实分包流
-    v2_pkts = _dedupe_by_seq(_read_dumped_packets(ROOT_DIR / "tests" / "export_v2_packets.bin"))
+    v2_pkts = _dedupe_by_seq(_read_dumped_packets(TEST_OUT_DIR / "export_v2_packets.bin"))
     rx2 = ReliableStreamReceiver()
     res2 = None
     for p in v2_pkts:

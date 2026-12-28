@@ -36,7 +36,7 @@ from demo_generator import (
     ensure_all_samples,
     get_sample_code,
 )
-from sim_engine import check_replay_consistency, simulate_counterfactual, sweep_parameters
+from sim_engine import build_provenance_info, check_replay_consistency, simulate_counterfactual, sweep_parameters
 from serial_receiver import CAPTURES_DIR, HAS_PYSERIAL, SerialCaptureManager, list_serial_ports
 
 WEB_DIR = STUDIO_DIR / "web"
@@ -71,6 +71,7 @@ def _build_upload_payload(filename: str, raw: bytes) -> Dict[str, Any]:
     meta = {
         "id": uid,
         "filename": filename,
+        "matched_sample_id": fallback_id,
         "content_sha256": raw_sha[:16],
         "binding_mode": binding_mode,
         "title": f"已导入: {hdr.scene_name or filename}",
@@ -525,7 +526,9 @@ def generate_v2_snippet(channels: List[Dict[str, Any]], sample_rate_hz: int, win
 def _load_dataset(sample_id: str) -> Tuple[MandomHeader, List[MandomFrame], Dict[str, Any], str]:
     if sample_id in UPLOAD_CACHE:
         hdr, frms, meta = UPLOAD_CACHE[sample_id]
-        fallback_id = "chassis_power" if hdr.robot_type == 2 else ("dm4310_mit" if hdr.robot_type == 3 else "gimbal_crash")
+        fallback_id = meta.get("matched_sample_id") or (
+            "chassis_power" if hdr.robot_type == 2 else ("dm4310_mit" if hdr.robot_type == 3 else "gimbal_crash")
+        )
         return hdr, frms, meta, get_sample_code(fallback_id)
 
     if sample_id not in SAMPLE_METADATA:
@@ -536,6 +539,53 @@ def _load_dataset(sample_id: str) -> Tuple[MandomHeader, List[MandomFrame], Dict
         ensure_all_samples()
     hdr, frms = load_mandom_file(path)
     return hdr, frms, meta, get_sample_code(sample_id)
+
+
+def _make_provenance(
+    sample_id: str,
+    hdr: MandomHeader,
+    frms: List[MandomFrame],
+    meta: Dict[str, Any],
+    baseline_code: str,
+    candidate_code: str,
+    candidate_params: Dict[str, Any],
+) -> Dict[str, Any]:
+    if sample_id in SAMPLE_METADATA:
+        path = SAMPLES_DIR / meta["filename"]
+        sha16 = hashlib.sha256(path.read_bytes()).hexdigest()[:16] if path.exists() else "builtin"
+        log_meta = {
+            "filename": meta.get("filename", sample_id),
+            "scene_name": hdr.scene_name,
+            "content_sha256": sha16,
+            "protocol_version": f"0x{hdr.version:04X}",
+            "binding_verified": True,
+            "binding_mode": "builtin_sample",
+            "algo_file": meta.get("algo_file", "algo.c"),
+        }
+        base_params = meta.get("buggy_params")
+    else:
+        is_bound = bool(meta.get("binding_verified", False))
+        log_meta = {
+            "filename": meta.get("filename", sample_id),
+            "scene_name": hdr.scene_name,
+            "content_sha256": meta.get("content_sha256", "unknown"),
+            "protocol_version": f"0x{hdr.version:04X}",
+            "binding_verified": is_bound,
+            "binding_mode": meta.get("binding_mode", "unbound_view_only"),
+            "algo_file": meta.get("algo_file", "未绑定") if is_bound else "未绑定基线代码",
+        }
+        base_params = meta.get("buggy_params") if is_bound else None
+        if not is_bound:
+            baseline_code = ""
+    return build_provenance_info(
+        frames=frms,
+        sample_rate_hz=hdr.sample_rate_hz,
+        candidate_code=candidate_code,
+        baseline_code=baseline_code,
+        candidate_params=candidate_params,
+        baseline_params=base_params,
+        log_meta=log_meta,
+    )
 
 
 def _find_app_browser() -> Optional[str]:
@@ -732,6 +782,11 @@ class MandomHandler(BaseHTTPRequestHandler):
                 self._send_json(200, {"ok": True, **st})
                 return
 
+            if path == "/api/capture/save_pending":
+                st = CAPTURE_MANAGER.save_pending()
+                self._send_json(200, {"ok": True, **st})
+                return
+
             if path == "/api/capture/open":
                 filename = str(body.get("filename", "")).strip()
                 if not filename or "/" in filename or "\\" in filename or ".." in filename:
@@ -755,10 +810,14 @@ class MandomHandler(BaseHTTPRequestHandler):
                 mode = str(body.get("mode", "closed_loop"))
                 use_checkpoint = bool(body.get("use_checkpoint", True))
                 initial_checkpoint = body.get("initial_checkpoint")
+                initial_plant_state = body.get("initial_plant_state")
                 scope = str(body.get("scope", "select_in_log"))
-                if mode not in ("shadow", "closed_loop"):
+                if mode == "conditional_residual":
+                    mode = "closed_loop"
+                if mode not in ("shadow", "closed_loop", "independent_rollout"):
                     mode = "closed_loop"
 
+                prov = _make_provenance(sid, hdr, frms, meta, default_code, source_code, params)
                 algo = compile_c_algo(source_code)
                 result = simulate_counterfactual(
                     frames=frms,
@@ -772,6 +831,8 @@ class MandomHandler(BaseHTTPRequestHandler):
                     initial_checkpoint=initial_checkpoint,
                     use_checkpoint=use_checkpoint,
                     scope=scope,
+                    initial_plant_state=initial_plant_state,
+                    provenance=prov,
                 )
                 self._send_json(200, {"ok": True, "result": result})
                 return
@@ -788,6 +849,7 @@ class MandomHandler(BaseHTTPRequestHandler):
                 initial_checkpoint = body.get("initial_checkpoint")
                 scope = str(body.get("scope", "select_in_log"))
 
+                prov = _make_provenance(sid, hdr, frms, meta, default_code, source_code, params)
                 algo = compile_c_algo(source_code)
                 report = check_replay_consistency(
                     frames=frms,
@@ -801,6 +863,7 @@ class MandomHandler(BaseHTTPRequestHandler):
                     initial_checkpoint=initial_checkpoint,
                     use_checkpoint=use_checkpoint,
                     scope=scope,
+                    provenance=prov,
                 )
                 self._send_json(200, {"ok": True, "report": report})
                 return

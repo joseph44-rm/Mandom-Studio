@@ -9,12 +9,13 @@ import shutil
 import subprocess
 import sys
 import time
+import uuid
 from pathlib import Path
 from typing import Optional, Dict, Any, List
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 SDK_C_DIR = ROOT_DIR / "sdk" / "c"
-SANDBOX_DIR = Path(__file__).resolve().parent / ".sandbox_build"
+SANDBOX_DIR = Path(os.environ.get("MANDOM_SANDBOX_DIR") or (Path(__file__).resolve().parent / ".sandbox_build"))
 
 
 class MandomAlgoInput(ctypes.Structure):
@@ -196,20 +197,22 @@ def _normalize_include_paths(source_code: str) -> str:
     return source_code.replace('#include "../mandom_algo_api.h"', '#include "mandom_algo_api.h"')
 
 
-def compile_c_algo(source_code: str) -> CompiledAlgo:
-    """将用户提交的 C 控制代码编译为临时动态库（同源码自动命中缓存）。"""
+def compile_c_algo(source_code: str, force_fresh_instance: bool = False) -> CompiledAlgo:
+    """将用户提交的 C 控制代码编译为临时动态库（同源码默认命中缓存；force_fresh_instance=True 用于生成全新静态数据段实例）。"""
     cc = find_c_compiler()
     if not cc:
         raise RuntimeError("未检测到可用的 GCC/Clang 编译器，请安装 MinGW/GCC 或设置环境变量 MANDOM_CC")
 
-    SANDBOX_DIR.mkdir(parents=True, exist_ok=True)
+    sandbox_dir = Path(os.environ.get("MANDOM_SANDBOX_DIR") or SANDBOX_DIR)
+    sandbox_dir.mkdir(parents=True, exist_ok=True)
     normalized = _normalize_include_paths(source_code)
     digest = hashlib.sha256(normalized.encode("utf-8")).hexdigest()[:16]
+    suffix = f"_{uuid.uuid4().hex[:8]}" if force_fresh_instance else ""
     ext = ".dll" if sys.platform == "win32" else ".so"
-    src_path = SANDBOX_DIR / f"algo_{digest}.c"
-    lib_path = SANDBOX_DIR / f"algo_{digest}{ext}"
+    src_path = sandbox_dir / f"algo_{digest}{suffix}.c"
+    lib_path = sandbox_dir / f"algo_{digest}{suffix}{ext}"
 
-    if lib_path.exists():
+    if not force_fresh_instance and lib_path.exists():
         return CompiledAlgo(lib_path=lib_path, compile_ms=0.5, cache_hit=True)
 
     src_path.write_text(normalized, encoding="utf-8")

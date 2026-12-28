@@ -6,6 +6,7 @@ import base64
 import copy
 import io
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -186,7 +187,8 @@ def test_upload_binding_guard() -> None:
     })
     assert code == 200 and resp["ok"] and resp["meta"]["binding_verified"] is True
 
-    unk = (ROOT_DIR / "tests" / "c_sdk_smoke.mandom").read_bytes()
+    test_out_dir = Path(os.environ.get("MANDOM_TEST_OUT_DIR") or (ROOT_DIR / "tests"))
+    unk = (test_out_dir / "c_sdk_smoke.mandom").read_bytes()
     code2, resp2 = _dispatch_post("/api/upload", {
         "filename": "unknown_robot.mandom",
         "content_b64": base64.b64encode(unk).decode("ascii"),

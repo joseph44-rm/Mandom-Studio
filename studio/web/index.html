@@ -254,13 +254,17 @@
 
             <div class="panel sim-control-card">
               <div class="mode-row">
-                <label class="mode-radio">
+                <label class="mode-radio" title="分叉前辨识模型 + 分叉后注入历史反算残差（残差可能包含未建模非线性、测量噪声及随控制变化的接触力）">
                   <input type="radio" name="sim-mode" value="closed_loop" checked />
-                  <span>闭环平行宇宙<br /><small>辨识动力学 + RK4 推演</small></span>
+                  <span>条件闭环推演<br /><small>沿用本次历史扰动</small></span>
                 </label>
-                <label class="mode-radio">
+                <label class="mode-radio" title="分叉后严格不读取实测反馈与反算残差（d_k=0），仅推进分叉前辨识的低阶模型">
+                  <input type="radio" name="sim-mode" value="independent_rollout" />
+                  <span>独立闭环预测<br /><small>零未来实测/零残差</small></span>
+                </label>
+                <label class="mode-radio" title="固定历史传感器输入重跑新控制器，零物理模型误差对比输出变化">
                   <input type="radio" name="sim-mode" value="shadow" />
-                  <span>开环影子重演<br /><small>零模型误差对比输出</small></span>
+                  <span>开环影子回放<br /><small>固定历史输入重跑</small></span>
                 </label>
               </div>
 
@@ -364,17 +368,20 @@
 
               <label class="cap-check">
                 <input type="checkbox" id="cap-auto-save" checked />
-                <span>校验通过后自动保存到 <code>samples/captures/</code></span>
+                <span>校验通过后原子保存到 <code>samples/captures/</code> 并发送确认（取消则仅暂存内存并通知车端保留原件）</span>
               </label>
               <label class="cap-check">
                 <input type="checkbox" id="cap-auto-open" checked />
-                <span>接收完成后自动跳转到【调试台】打开</span>
+                <span>落盘确认完成后自动跳转到【调试台】打开</span>
               </label>
 
               <div class="cap-btn-row">
                 <button type="button" id="btn-cap-start" class="btn btn-run-gold">⤓ 开始监听收包</button>
                 <button type="button" id="btn-cap-stop" class="btn btn-danger-outline" disabled>停止监听</button>
               </div>
+              <button type="button" id="btn-cap-save-pending" class="btn btn-green-outline hidden" style="margin-top:6px;">
+                💾 保存内存暂存副本到磁盘
+              </button>
               <div id="cap-error" class="compile-error hidden"></div>
             </div>
 

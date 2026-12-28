@@ -587,6 +587,7 @@
     $("btn-cap-refresh-files").addEventListener("click", pollCaptureStatus);
     $("btn-cap-start").addEventListener("click", startCapture);
     $("btn-cap-stop").addEventListener("click", stopCapture);
+    $("btn-cap-save-pending").addEventListener("click", savePendingCapture);
 
     // 轻量化 3D 模型导入与视角交互
     $("btn-open-model").addEventListener("click", () => {
@@ -798,13 +799,25 @@
       const pidText = r.has_pid_terms === false
         ? "P/I/D: 未记录"
         : `P=${r.p_rmse} / I=${r.i_rmse} / D=${r.d_rmse}`;
+      const prov = r.provenance || {};
+      const logId = prov.log_identity || {};
+      const codeId = prov.baseline_code || {};
+      const paramId = prov.params_identity || {};
+      const codeMatchTxt = codeId.matches_baseline === null ? "未绑定" : (codeId.matches_baseline ? "一致" : "已修改");
+      const paramMatchTxt = paramId.matches_baseline === null ? "未绑定" : (paramId.matches_baseline ? "一致" : `已改(${(paramId.changed_keys || []).join(",")})`);
+      const div = r.first_divergence;
+      const divTxt = div
+        ? `第 #${div.index} 帧 (${div.timestamp_ms}ms，记录 ${div.logged_cmd} vs 重放 ${div.replayed_cmd}，差 ${div.abs_err})`
+        : "无（全程在容差内）";
       card.innerHTML = `
         <div class="verdict-text">
           <strong>${icon} ${r.verdict}</strong><br />
-          <span>场景: ${si.scope_label} · 可信度: <strong>${si.recovery_confidence_label}</strong></span><br />
-          <span>来源: ${si.source_label} · 快照: ${ckText} · 预热: ${si.warmup_steps}帧</span><br />
+          <span>日志身份: ${logId.filename || "--"} (SHA:${logId.content_sha256 || "--"}) · 基线代码: ${codeId.algo_file || "--"}(${codeMatchTxt}) · 参数: ${paramMatchTxt}</span><br />
+          <span>快照有效: <strong>${r.checkpoint_valid ? "是" : "否"}</strong> · 零状态预热: <strong>${r.zero_state_warmup ? "是" : "否"}</strong> · 来源: ${si.source_label} (快照:${ckText}，预热:${si.warmup_steps}帧)</span><br />
+          <span>输出误差: RMSE=${r.cmd_rmse} / Max=${r.cmd_max_err} · 首次分歧: <strong>${divTxt}</strong></span><br />
           <span>语义: ${si.checkpoint_semantics_label} · ${pidText}${pipeText}</span><br />
-          <span style="opacity:0.88">诊断: ${r.diagnosis}</span>
+          <span style="opacity:0.88">诊断: ${r.diagnosis}</span><br />
+          <span style="opacity:0.78">边界: ${r.explicit_state_only_note || ""}</span>
         </div>`;
     } catch (e) {
       card.className = "verdict-card warn";
@@ -818,23 +831,43 @@
   function renderMetrics(res) {
     const m = res.metrics;
     const p = res.plant;
+    const ev = res.evidence || {};
+    const prov = res.provenance || {};
+    const logId = prov.log_identity || {};
+    const codeId = prov.baseline_code || {};
+    const paramId = prov.params_identity || {};
     const si = res.state_info || { source_label: "未知", warmup_steps: 0, recovery_confidence_label: "--", checkpoint_semantics: "pre_step" };
     const vc = $("verdict-card");
-    vc.className = "verdict-card " + (m.improved ? "good" : (m.sim_cutoffs > 0 ? "warn" : ""));
-    vc.innerHTML = `<div class="verdict-text"><strong>${m.improved ? "✅" : "ℹ️"} ${m.verdict}</strong><br /><span style="opacity:0.85">辨识: ${p.label} (R²=${p.r2}) · ${si.source_label}</span><br /><span style="opacity:0.75">可信度: ${si.recovery_confidence_label} · 预热 ${si.warmup_steps} 帧 · 语义 ${si.checkpoint_semantics}</span></div>`;
+    vc.className = "verdict-card " + (m.improved ? "good" : (m.sim_cutoffs > 0 || m.verdict_kind === "fail" ? "warn" : ""));
+    const modeTitle = ev.mode_label || (res.mode === "shadow" ? "开环影子回放" : "沿用本次历史扰动的条件推演");
+    const codeTag = codeId.candidate_sha256 || "--";
+    const paramTag = paramId.matches_baseline === false ? `已改(${(paramId.changed_keys || []).join(",")})` : (paramId.candidate_sha256 || "--");
+    vc.innerHTML = `
+      <div class="verdict-text">
+        <strong>${m.improved ? "✅" : "ℹ️"} 【${modeTitle}】${m.verdict}</strong><br />
+        <span style="opacity:0.88">证据说明: ${ev.assumption_note || ""}</span><br />
+        <span style="opacity:0.82">辨识: ${p.label} (R²=${p.r2}) · 快照有效:${res.checkpoint_valid ? "是" : "否"} · 零状态预热:${res.zero_state_warmup ? "是" : "否"} (${si.source_label})</span><br />
+        <span style="opacity:0.75">日志:${logId.content_sha256 || "--"} · 代码:${codeTag} · 参数:${paramTag}</span>
+      </div>`;
 
     const rtype = state.header.robot_type;
+    const isIndep = res.mode === "independent_rollout";
+    const fmtPair = (oldV, newV, suffix = "") =>
+      isIndep || oldV === null || oldV === undefined
+        ? `<span class="m-new">预测 ${newV}${suffix}</span>`
+        : `<span class="m-old">${oldV}${suffix}</span> → <span class="m-new">${newV}${suffix}</span>`;
+
     const items = [];
     if (rtype === 2) {
-      items.push(["最低缓冲(J)", `<span class="m-old">${m.min_real_buf_j}</span> → <span class="m-new">${m.min_sim_buf_j}</span>`]);
-      items.push(["断电帧数", `<span class="m-old">${m.real_cutoffs}</span> → <span class="m-new">${m.sim_cutoffs}</span>`]);
-      items.push(["速度 RMSE", `<span class="m-old">${m.real_rmse}</span> → <span class="m-new">${m.sim_rmse}</span>`]);
+      items.push(["最低缓冲(J)", fmtPair(m.min_real_buf_j, m.min_sim_buf_j)]);
+      items.push(["断电帧数", fmtPair(m.real_cutoffs, m.sim_cutoffs)]);
+      items.push(["速度 RMSE", fmtPair(m.real_rmse, m.sim_rmse)]);
     } else {
-      items.push(["超调量(%)", `<span class="m-old">${m.real_overshoot_pct}%</span> → <span class="m-new">${m.sim_overshoot_pct}%</span>`]);
-      items.push(["误差 RMSE", `<span class="m-old">${m.real_rmse}</span> → <span class="m-new">${m.sim_rmse}</span>`]);
-      items.push(["峰值输出", `<span class="m-old">${Math.round(m.peak_real_cmd)}</span> → <span class="m-new">${Math.round(m.peak_sim_cmd)}</span>`]);
+      items.push(["超调量(%)", fmtPair(m.real_overshoot_pct, m.sim_overshoot_pct, "%")]);
+      items.push(["误差 RMSE", fmtPair(m.real_rmse, m.sim_rmse)]);
+      items.push(["峰值输出", fmtPair(m.peak_real_cmd !== null ? Math.round(m.peak_real_cmd) : null, Math.round(m.peak_sim_cmd))]);
     }
-    items.push(["调节时间", `${m.real_settle_ms} → ${m.sim_settle_ms}ms`]);
+    items.push(["调节时间", isIndep || m.real_settle_ms === null ? `预测 ${m.sim_settle_ms}ms` : `${m.real_settle_ms} → ${m.sim_settle_ms}ms`]);
     items.push(["分叉起点", frameTimeStr(res.fork_index)]);
     items.push(["热编译耗时", res.cache_hit ? "缓存秒开" : `${res.compile_ms} ms`]);
 
@@ -1608,6 +1641,28 @@
     }
   }
 
+  async function savePendingCapture() {
+    const errBox = $("cap-error");
+    errBox.classList.add("hidden");
+    try {
+      const res = await fetch("/api/capture/save_pending", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+      });
+      const data = await res.json();
+      if (!data.ok) {
+        errBox.textContent = data.error || "保存暂存副本失败";
+        errBox.classList.remove("hidden");
+        return;
+      }
+      renderCaptureStatus(data);
+    } catch (e) {
+      errBox.textContent = "保存暂存副本请求失败：" + e.message;
+      errBox.classList.remove("hidden");
+    }
+  }
+
   async function openCapturedFile(filename) {
     try {
       const res = await fetch("/api/capture/open", {
@@ -1646,8 +1701,9 @@
       idle: { text: "空闲", cls: "muted" },
       listening: { text: `监听中 · ${data.port || ""}`, cls: "" },
       receiving: { text: "正在收包...", cls: "" },
-      completed: { text: "接收完成", cls: "" },
-      error: { text: "异常", cls: "warn" },
+      completed: { text: "落盘并确认完成", cls: "" },
+      pending_save: { text: "暂存待保存（未确认车端）", cls: "warn" },
+      error: { text: "异常（车端原件已保留）", cls: "warn" },
     };
     const meta = statusMap[data.status] || statusMap.idle;
     pill.textContent = meta.text;
@@ -1665,8 +1721,10 @@
     $("cap-bytes").textContent = bytes >= 1024 ? `${(bytes / 1024).toFixed(1)} KB` : `${bytes} B`;
     $("cap-nacks").textContent = String(data.nack_count || 0);
 
+    $("btn-cap-save-pending").classList.toggle("hidden", !data.has_unsaved_buffer);
+
     const errBox = $("cap-error");
-    if (data.last_error && data.status === "error") {
+    if (data.last_error && (data.status === "error" || data.status === "pending_save")) {
       errBox.textContent = data.last_error;
       errBox.classList.remove("hidden");
     } else if (!data.last_error) {

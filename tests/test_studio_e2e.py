@@ -5,10 +5,12 @@ from __future__ import annotations
 import base64
 import io
 import json
+import os
 import sys
 from pathlib import Path
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
+TEST_OUT_DIR = Path(os.environ.get("MANDOM_TEST_OUT_DIR") or (ROOT_DIR / "tests"))
 sys.path.insert(0, str(ROOT_DIR / "studio"))
 
 from blackbox_codec import load_mandom_file
@@ -52,8 +54,8 @@ def _dispatch_http(method: str, path: str, body_obj: dict | None = None) -> tupl
 
 
 def test_c_sdk_binary_interop() -> None:
-    c_file = ROOT_DIR / "tests" / "c_sdk_smoke.mandom"
-    assert c_file.exists(), "缺少 C SDK 自检生成的 tests/c_sdk_smoke.mandom"
+    c_file = TEST_OUT_DIR / "c_sdk_smoke.mandom"
+    assert c_file.exists(), f"缺少 C SDK 自检生成的 {c_file}（请先运行 python tests/run_all_tests.py）"
     hdr, frms = load_mandom_file(c_file)
     assert hdr.frame_count == 200
     assert hdr.trigger_index == 159
@@ -61,7 +63,7 @@ def test_c_sdk_binary_interop() -> None:
     assert frms[159].fault_flags != 0
     print(f"[PASS] C SDK V1.0 <-> Python 二进制协议字节级互通校验通过: {hdr.scene_name}")
 
-    v2_file = ROOT_DIR / "tests" / "robocon_schema_smoke.mandom"
+    v2_file = TEST_OUT_DIR / "robocon_schema_smoke.mandom"
     assert v2_file.exists(), "缺少 V2.0 自定义通道 C SDK 自检文件"
     vhdr, vfrms = load_mandom_file(v2_file)
     assert vhdr.version == 0x0200 and vhdr.frame_size == 26
@@ -200,7 +202,7 @@ def test_http_api() -> None:
     assert st == 400 and not err_resp["ok"] and "编译失败" in err_resp["error"]
 
     # 上传自定义 C-SDK 导出的 .mandom 文件
-    raw_b64 = base64.b64encode((ROOT_DIR / "tests" / "c_sdk_smoke.mandom").read_bytes()).decode("ascii")
+    raw_b64 = base64.b64encode((TEST_OUT_DIR / "c_sdk_smoke.mandom").read_bytes()).decode("ascii")
     st, raw = _dispatch_http("POST", "/api/upload", {
         "filename": "c_sdk_smoke.mandom",
         "content_b64": raw_b64,

@@ -9,6 +9,7 @@
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 
 static int write_cb(const void *data, size_t len, void *ctx)
 {
@@ -60,7 +61,11 @@ int main(void)
     assert(sb.trigger_abs_pos == 200u);
     assert(sb.trigger_reason == MANDOM_TRIG_POWER_BUFFER);
 
-    FILE *fp = fopen("tests/robocon_schema_smoke.mandom", "wb");
+    char out_path[512];
+    const char *out_dir = getenv("MANDOM_TEST_OUT_DIR");
+    if (!out_dir || !out_dir[0]) out_dir = "tests";
+    snprintf(out_path, sizeof(out_path), "%s/robocon_schema_smoke.mandom", out_dir);
+    FILE *fp = fopen(out_path, "wb");
     assert(fp != NULL);
     int32_t written = MandomSchema_ExportStream(&sb, write_cb, fp);
     fclose(fp);

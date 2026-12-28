@@ -160,15 +160,35 @@ static uint16_t compute_main_stream_crc(const MandomExporter_t *exp)
     return crc;
 }
 
+/* 计算覆盖主体流 + 可选 MCKP 扩展块全部字节的 21-bit CRC32 折叠摘要（与 Python zlib.crc32 严格一致） */
+static uint32_t compute_whole_stream_digest21(const MandomExporter_t *exp)
+{
+    uint32_t crc = 0xFFFFFFFFu;
+    for (uint32_t i = 0; i < exp->total_stream_bytes; ++i) {
+        uint8_t b = stream_read_byte(exp, i);
+        crc ^= (uint32_t)b;
+        for (int bit = 0; bit < 8; ++bit) {
+            if (crc & 1u) {
+                crc = (crc >> 1) ^ 0xEDB88320u;
+            } else {
+                crc >>= 1;
+            }
+        }
+    }
+    crc ^= 0xFFFFFFFFu;
+    return ((crc >> 11) ^ crc) & 0x1FFFFFu;
+}
+
 static void prepare_packet(MandomExporter_t *exp)
 {
     uint32_t start = (uint32_t)exp->cur_seq * (uint32_t)exp->cfg.max_payload;
     uint32_t remain = (start < exp->total_stream_bytes) ? (exp->total_stream_bytes - start) : 0u;
     uint16_t plen = (remain > exp->cfg.max_payload) ? exp->cfg.max_payload : (uint16_t)remain;
 
-    uint8_t flags = 0u;
-    if (exp->cur_seq == 0u) flags |= 0x01u;
-    if (exp->cur_seq + 1u >= exp->total_packets) flags |= 0x02u;
+    uint8_t flags = MANDOM_PKT_FLAG_HAS_DIGEST |
+                    (uint8_t)(((exp->stream_digest21 >> 16) & 0x1Fu) << 3);
+    if (exp->cur_seq == 0u) flags |= MANDOM_PKT_FLAG_SOF;
+    if (exp->cur_seq + 1u >= exp->total_packets) flags |= MANDOM_PKT_FLAG_EOF;
 
     MandomPacketHeader_t hdr;
     hdr.magic[0]      = MANDOM_PKT_MAGIC_0;
@@ -181,7 +201,7 @@ static void prepare_packet(MandomExporter_t *exp)
     hdr.seq           = exp->cur_seq;
     hdr.total_packets = exp->total_packets;
     hdr.payload_len   = plen;
-    hdr.reserved      = 0u;
+    hdr.reserved      = (uint16_t)(exp->stream_digest21 & 0xFFFFu);
 
     memcpy(exp->tx_buf, &hdr, sizeof(hdr));
     for (uint16_t i = 0; i < plen; ++i) {
@@ -240,17 +260,19 @@ static int start_common(MandomExporter_t *exp, uint32_t now_ms)
 
     exp->session_id++;
     if (exp->session_id == 0u) exp->session_id = 1u;
-    exp->cur_seq       = 0u;
-    exp->total_packets = (uint16_t)pkts;
-    exp->retry_count   = 0u;
-    exp->pkt_prepared  = 0;
-    exp->last_err      = 0u;
-    exp->busy_active   = 0u;
-    exp->busy_start_ms = 0u;
-    exp->tx_hw_pending = 0u;
-    exp->state_ts_ms   = now_ms;
-    exp->next_try_ms   = now_ms;
-    exp->state         = MANDOM_EXP_SENDING;
+    exp->cur_seq         = 0u;
+    exp->total_packets   = (uint16_t)pkts;
+    exp->retry_count     = 0u;
+    exp->rewind_count    = 0u;
+    exp->pkt_prepared    = 0;
+    exp->last_err        = 0u;
+    exp->busy_active     = 0u;
+    exp->busy_start_ms   = 0u;
+    exp->tx_hw_pending   = 0u;
+    exp->state_ts_ms     = now_ms;
+    exp->next_try_ms     = now_ms;
+    exp->stream_digest21 = compute_whole_stream_digest21(exp);
+    exp->state           = MANDOM_EXP_SENDING;
     return 0;
 }
 
@@ -448,6 +470,20 @@ int MandomExport_OnRxPacket(MandomExporter_t *exp, const uint8_t *rx_buf, size_t
     if (msg_type == (uint8_t)MANDOM_MSG_NACK) {
         if (seq == exp->cur_seq) {
             schedule_retry(exp, now_ms, 2u);
+        } else if (seq < exp->cur_seq) {
+            /* PC 端缺少前置分包（如 PC 中途重启重连请求 NACK(0)）：受最大重试次数约束退回缺失包序号重传 */
+            exp->last_err = 2u;
+            if (exp->rewind_count >= exp->cfg.max_retries) {
+                exp->state    = MANDOM_EXP_FAILED;
+                exp->last_err = 3u;
+            } else {
+                exp->rewind_count++;
+                exp->retry_count  = 0u;
+                exp->cur_seq      = seq;
+                exp->pkt_prepared = 0;
+                exp->next_try_ms  = now_ms + exp->cfg.busy_retry_ms;
+                exp->state        = MANDOM_EXP_SENDING;
+            }
         }
         return 0;
     }
