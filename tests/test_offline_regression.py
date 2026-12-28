@@ -37,6 +37,12 @@ class OfflineTests(unittest.TestCase):
         self.assertIn(packets[1], d.feed(packets[1]))
         self.assertEqual(d.feed(packets[2][:37]), [])
         self.assertEqual(d.feed(packets[2][37:]), [packets[2]])
+        self.assertGreaterEqual(d.resyncs, 2)
+        d = StreamDeframer(partial_timeout=.2)
+        self.assertFalse(d.feed(packets[0][:28], now=1))
+        self.assertFalse(d.feed(b"", now=1.3))
+        self.assertEqual(d.feed(packets[1], now=1.4), [packets[1]])
+        self.assertEqual(d.resyncs, 1)
 
     def test_recheck_disk(self):
         raw = (ROOT / "samples/robocon_catapult_v2.mandom").read_bytes()
@@ -55,6 +61,7 @@ class OfflineTests(unittest.TestCase):
                 self.assertTrue(_wait_until(lambda: len(ser.all_tx_copy()) > len(packets)*18))
                 self.assertEqual(_parse_ctrl_frames(ser.all_tx_copy())[-1][0], MSG_ABORT)
                 self.assertEqual(mgr.get_status()["final_ack_sent_count"], 1)
+                self.assertTrue(_wait_until(lambda: file.name in mgr.get_status()["last_error"]))
             finally:
                 mgr.stop()
 

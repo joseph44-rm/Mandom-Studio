@@ -88,6 +88,13 @@ static MandomTxStatus_t immediate(const uint8_t *data, size_t len, void *ctx)
     return MANDOM_TX_OK;
 }
 
+static MandomTxStatus_t immediate_error(const uint8_t *data, size_t len, void *ctx)
+{
+    (void)data; (void)len;
+    MandomExport_OnTxError((MandomExporter_t *)ctx, 0u);
+    return MANDOM_TX_OK;
+}
+
 int main(void)
 {
     /* 1. 准备已冻结的 V1 黑匣子 + 1 条 pre_step Checkpoint */
@@ -118,6 +125,14 @@ int main(void)
     assert(MandomExport_Init(&exp, tx_buf, sizeof(tx_buf), immediate, &exp, NULL) == 0);
     assert(MandomExport_StartV1(&exp, &bb, NULL, 0, 0) == 0);
     assert(MandomExport_Poll(&exp, 0) == MANDOM_EXP_WAIT_ACK && !exp.tx_hw_pending);
+    MandomExport_OnTxComplete(&exp, 100u);
+    MandomExport_OnTxError(&exp, 101u);
+    assert(exp.state == MANDOM_EXP_WAIT_ACK && exp.state_ts_ms == 0u);
+    MandomExport_Abort(&exp);
+    assert(MandomExport_Init(&exp, tx_buf, sizeof(tx_buf), immediate_error, &exp, NULL) == 0);
+    assert(MandomExport_StartV1(&exp, &bb, NULL, 0, 0) == 0);
+    assert(MandomExport_Poll(&exp, 0) == MANDOM_EXP_SENDING);
+    assert(!exp.tx_hw_pending && exp.retry_count == 1 && !MandomExport_CanReset(&exp));
     MandomExport_Abort(&exp);
     MockTx_t mock;
     memset(&mock, 0, sizeof(mock));
@@ -238,8 +253,7 @@ int main(void)
                 assert(MandomExport_OnRxPacket(&exp, ctrl, sizeof(ctrl), t + 3u) == 1);
             } else {
                 uint16_t ack_seq = (exp.cur_seq + 1u >= exp.total_packets) ? 0xFFFFu : exp.cur_seq;
-                if (ack_seq == 0xFFFFu) make_final(ctrl, &exp, exp.stream_digest21);
-            else make_ctrl_pkt(ctrl, MANDOM_MSG_ACK, exp.session_id, ack_seq);
+                make_ctrl_pkt(ctrl, MANDOM_MSG_ACK, exp.session_id, ack_seq);
                 MandomExport_OnRxPacket(&exp, ctrl, sizeof(ctrl), t + 2u);
             }
         }
@@ -292,7 +306,11 @@ int main(void)
         t += 5u;
     }
     fclose(dump_v2);
+    MandomSchemaBox_t another = sb;
+    assert(MandomExport_ResetV1IfConfirmed(&exp, &other) < 0 && other.count == 6u);
+    assert(MandomExport_ResetV2IfConfirmed(&exp, &another) < 0 && another.count == sb.count);
     assert(MandomExport_ResetV2IfConfirmed(&exp, &sb) == 0);
+    assert(MandomExport_ResetV2IfConfirmed(&exp, &sb) < 0);
 
     printf("[OK] Mandom 可靠非阻塞分包导出 C99 单元测试全部通过（BUSY/ERROR/超时/NACK/重导/Reset保护）\n");
     return 0;

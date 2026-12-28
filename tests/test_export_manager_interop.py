@@ -560,6 +560,7 @@ def test_real_c_exporter_and_python_manager_interop() -> None:
             # 先完整导出节点 A 并确认落盘
             now_ms = 0
             a_last_payload = b""
+            delayed_final = None
             while lib.Harness_GetState(node_a) != MANDOM_EXP_DONE and now_ms < 3000:
                 lib.Harness_PollAndPopTx(node_a, now_ms, pkt_buf, ctypes.byref(out_len))
                 if out_len.value > 0:
@@ -568,9 +569,12 @@ def test_real_c_exporter_and_python_manager_interop() -> None:
                     ser.push_rx(raw_a)
                     ser.wait_for_reply()
                 for reply in ser.pop_tx_packets():
+                    if PKT_HDR_STRUCT.unpack_from(reply)[4] == 0xFFFF:
+                        delayed_final = reply
                     feed_ctrl(node_a, reply, now_ms + 1)
                 now_ms += 10
-            assert mgr.get_status()["completed_count"] == 1
+            assert delayed_final and lib.Harness_CanReset(node_a) == 1
+            assert _wait_until(lambda: mgr.get_status()["completed_count"] == 1)
 
             # 推进节点 B 到最后一包（模拟 B 的前置包在断线期间丢失，PC 只收到了 B 的末包！）
             b_last_pkt = b""
@@ -592,6 +596,13 @@ def test_real_c_exporter_and_python_manager_interop() -> None:
             assert b_last_pkt, "未能获取节点 B 的末包"
             b_last_payload = b_last_pkt[16:-2]
             assert b_last_payload == a_last_payload, "测试前置条件：A 与 B 末包有效载荷必须字节级完全一致！"
+
+            # 直接投递 A 在真实互通中收到的完成确认。同会话号、同包数、同末包，只有前文不同。
+            state_b = lib.Harness_GetState(node_b)
+            feed_ctrl(node_b, delayed_final, now_b + 2)
+            assert lib.Harness_GetState(node_b) == state_b
+            assert lib.Harness_CanReset(node_b) == 0 and lib.Harness_TryReset(node_b) == -1
+            assert lib.Harness_IsFrozen(node_b) == 1
 
             # 将 B 的孤立末包发给已保存过会话 #1(A) 的 PC 管理器
             ser.push_rx(b_last_pkt)

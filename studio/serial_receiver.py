@@ -453,6 +453,9 @@ class SerialCaptureManager:
                 f"会话 #{sid} 孤立末包无法确认与已保存副本一致（整包摘要冲突或缺少整包摘要，疑似设备重启/新日志缺包），"
                 "已拒绝发送完成确认并回传 ABORT 保留车端原件，请在车端重新发起导出"
             )
+            if not file_intact:
+                msg = (f"已保存副本 {rec.saved_path.name} 丢失、不可读或内容已变化。"
+                       "已拒绝补发完成确认，请保留车端冻结记录并重新导出。")
             self._update(status="error", last_error=msg)
             self._log(f"❌ {msg}")
             return True
@@ -490,7 +493,7 @@ class SerialCaptureManager:
                     continue
 
                 with self._lock:
-                    self._state["bytes_rx"] += len(chunk)
+                    self._state["bytes_rx"] += len(chunk or b"")
 
                 for pkt in packets:
                     if self._handle_saved_session_lookup(ser, rx, pkt):
