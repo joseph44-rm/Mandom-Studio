@@ -187,6 +187,7 @@ def main() -> int:
             "test_evidence_separation.py",
             "test_offline_regression.py",
             "test_workbench.py",
+            "test_lite_and_quick_pid.py",
         ]
         for script_name in py_suites:
             script_path = tests_dir / script_name

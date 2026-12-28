@@ -23,6 +23,9 @@
     draggingTimeline: false,
     appInfo: null,
     activeCustomCh: [],
+    scopeNormalize: false,
+    scopeStack: false,
+    quickPidResult: null,
     captureRunning: false,
     captureTimer: null,
     captureLastSeqId: null,
@@ -32,7 +35,7 @@
       config: { channel: "measure", axis: "y", unit: "deg", style: "shaded", invert: false },
       cam: { yaw: 0.55, pitch: 0.42, zoom: 1.0, dragging: false, lastX: 0, lastY: 0 },
     },
-    genMode: "v1",
+    genMode: "lite",
     v2Channels: [
       { name: "throw_tgt", unit: "deg", role: 1 },
       { name: "throw_pos", unit: "deg", role: 2 },
@@ -107,6 +110,11 @@
       if (data.port) {
         $("port-badge").textContent = `独立端口 :${data.port}`;
       }
+      const feats = data.features || [];
+      if (!feats.includes("quick_pid") || !feats.includes("csv_preview")) {
+        pill.textContent = "后端版本较旧，请重启工作台";
+        pill.classList.add("warn");
+      }
       $("settings-info").innerHTML = `
         <div>应用名称：<strong>${data.app} V${data.version}</strong></div>
         <div>独立监听端口：<strong>http://127.0.0.1:${data.port}/</strong>（已避开 8765 等仿真端口）</div>
@@ -155,6 +163,7 @@
     return {
       mode: state.genMode, type: $("gen-type").value,
       hz: Number($("gen-hz").value), sec: Number($("gen-sec").value),
+      ch: Number($("gen-lite-ch")?.value || 4),
       name: $("gen-name").value || "Mandom-Robot",
       channels: state.genMode === "v2" ? state.v2Channels : [],
     };
@@ -173,14 +182,25 @@
   let previewVersion = 0;
   async function refreshSnippet() {
     const version = ++previewVersion;
-    const { channels, mode, ...opts } = generatorOptions();
+    const { channels, mode, ch, ...opts } = generatorOptions();
+    const isLite = mode === "lite";
     const v2 = mode === "v2";
-    $("gen-preview-title").textContent = "单文件模板（" + (v2 ? "mandom_v2_port.c" : "mandom_user_port.c") + "）";
-    $("gen-preview-dep").textContent = "需另接 sdk/c 和端口函数，按周期保存快照，须填入完整状态。";
+    $("btn-gen-pack").textContent = isLite ? "下载 mandom_lite.h" : "下载 C99 接入包";
+    $("gen-pack-hint").textContent = isLite
+      ? "仅 1 个头文件，无额外 .c 依赖，适合日常调 PID 与快速抓波形。正式比赛需 DMA + 确认保护时切换 V1/V2。"
+      : "含 SDK、配置、示例和说明。默认仅录波，提供完整状态并设置 has_state 后才保存快照。";
+    $("gen-preview-title").textContent = isLite
+      ? "极简 3 行接入示例（配合 mandom_lite.h）"
+      : ("单文件模板（" + (v2 ? "mandom_v2_port.c" : "mandom_user_port.c") + "）");
+    $("gen-preview-dep").textContent = isLite
+      ? "只需把 mandom_lite.h 放进工程，无需添加 .c 或配置回调"
+      : "需另接 sdk/c 和端口函数，按周期保存快照，须填入完整状态。";
     $("btn-gen-copy").disabled = true;
     try {
-      const data = v2 ? await generatorPost("/api/snippet_v2", { ...opts, channels })
-        : await (await fetch("/api/snippet?" + new URLSearchParams(opts))).json();
+      const data = isLite
+        ? await (await fetch("/api/snippet_lite?" + new URLSearchParams({ hz: opts.hz, sec: opts.sec, ch }))).json()
+        : (v2 ? await generatorPost("/api/snippet_v2", { ...opts, channels })
+              : await (await fetch("/api/snippet?" + new URLSearchParams(opts))).json());
       if (version !== previewVersion) return;
       if (!data.ok) throw new Error(data.error);
       $("gen-code-out").textContent = data.code;
@@ -198,6 +218,17 @@
     btn.disabled = true;
     try {
       const opts = generatorOptions();
+      if (opts.mode === "lite") {
+        const res = await fetch("/api/lite_header");
+        const data = await res.json();
+        if (!data.ok) throw new Error(data.error || "下载失败");
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(new Blob([data.content], { type: "text/x-c" }));
+        a.download = data.filename || "mandom_lite.h";
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 30000);
+        return;
+      }
       const data = await generatorPost("/api/sdk", opts);
       const bytes = Uint8Array.from(atob(data.zip), c => c.charCodeAt(0));
       const a = document.createElement("a");
@@ -418,15 +449,126 @@
 
     buildParamSliders();
     renderEventChips();
+    state.quickPidResult = null;
+    $("btn-qpid-clear")?.classList.add("hidden");
+    populateQuickPidSelects();
     invalidateAnalysis();
+  }
+
+  function populateQuickPidSelects() {
+    const sels = ["qpid-target", "qpid-measure", "qpid-rate", "qpid-cmd"].map((id) => $(id));
+    if (!sels[0]) return;
+    const isCustom = Boolean(state.header?.channels?.length);
+    const opts = isCustom
+      ? state.header.channels.map((c, i) => ({ v: `ch:${i}`, t: `${c.name}${c.unit ? ` (${c.unit})` : ""}`, role: c.role }))
+      : [
+          { v: "target", t: "目标 (target)", role: 1 },
+          { v: "measure", t: "反馈 (measure)", role: 2 },
+          { v: "rate", t: "速率 (rate)", role: 3 },
+          { v: "cmd_out", t: "输出 (cmd_out)", role: 4 },
+        ];
+    const roleDefaults = [1, 2, 3, 4];
+    sels.forEach((sel, idx) => {
+      sel.replaceChildren();
+      if (idx >= 2) sel.add(new Option("（不使用）", ""));
+      opts.forEach((o) => sel.add(new Option(o.t, o.v)));
+      const match = opts.find((o) => o.role === roleDefaults[idx]);
+      if (match) sel.value = match.v;
+      else if (idx < 2 && opts[idx]) sel.value = opts[idx].v;
+    });
+    const bp = state.meta?.buggy_params;
+    if (bp && !isCustom) {
+      $("qpid-kp").value = bp.kp ?? 1;
+      $("qpid-ki").value = bp.ki ?? 0;
+      $("qpid-kd").value = bp.kd ?? 0;
+      $("qpid-kf").value = bp.kf ?? 0;
+      $("qpid-maxout").value = bp.max_out ?? 0;
+      $("qpid-maxi").value = bp.max_i ?? 0;
+    }
+    $("qpid-result").className = "verdict-card";
+    $("qpid-result").textContent = "选择通道并点击「计算输出对比」，结果会直接叠画在示波器上。";
+  }
+
+  async function runQuickPid(action = "run") {
+    if (!state.sampleId || !state.frames.length) return;
+    const mapping = {
+      target: $("qpid-target").value,
+      measure: $("qpid-measure").value,
+      rate: $("qpid-rate").value || null,
+      cmd_out: $("qpid-cmd").value || null,
+    };
+    const pidMode = $("qpid-mode").value;
+    const body = {
+      sample_id: state.sampleId,
+      action,
+      pid_mode: pidMode,
+      mapping,
+      params: {
+        kp: Number($("qpid-kp").value || 0),
+        ki: Number($("qpid-ki").value || 0),
+        kd: Number($("qpid-kd").value || 0),
+        kf: Number($("qpid-kf").value || 0),
+        max_out: Number($("qpid-maxout").value || 0),
+        max_i: Number($("qpid-maxi").value || 0),
+      },
+    };
+    const card = $("qpid-result");
+    try {
+      const res = await fetch("/api/quick_pid", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const data = await res.json();
+      if (!data.ok) throw new Error(data.error || "计算失败");
+      if (action === "estimate") {
+        const e = data.estimate;
+        $("qpid-kp").value = e.kp;
+        $("qpid-ki").value = e.ki;
+        $("qpid-kd").value = e.kd;
+        $("qpid-maxout").value = e.max_out;
+        $("qpid-maxi").value = e.max_i;
+        card.className = "verdict-card caution";
+        card.textContent = `已填入估算初值（样本 ${e.samples} 帧）：Kp=${e.kp}, Ki=${e.ki}, Kd=${e.kd}。${e.note}`;
+        return;
+      }
+      state.quickPidResult = data.result;
+      $("btn-qpid-clear").classList.remove("hidden");
+      card.className = "verdict-card good";
+      const r = data.result;
+      card.textContent = r.has_real_cmd
+        ? `输出对比完成（${r.compared_frames} 帧）：RMSE=${r.rmse_cmd}，最大误差=${r.max_abs_err}，峰值 ${r.peak_real_cmd} → ${r.peak_sim_cmd}，饱和 ${r.saturation_frames} 帧。${r.note}`
+        : `已生成重算输出（峰值 ${r.peak_sim_cmd}，饱和 ${r.saturation_frames} 帧）。${r.note}`;
+      if (state.scopeView !== "custom" && state.scopeView !== "output") {
+        document.querySelector('#scope-tabs .tab-btn[data-view="output"]')?.click();
+      } else {
+        drawScope();
+      }
+    } catch (err) {
+      card.className = "verdict-card warn";
+      card.textContent = err.message;
+    }
   }
 
   function buildCustomChannelPills(channels) {
     const bar = $("custom-ch-bar");
     bar.innerHTML = "";
+    const allBtn = document.createElement("button");
+    allBtn.type = "button";
+    allBtn.className = "ch-all-btn";
+    allBtn.textContent = "全显";
+    allBtn.title = "显示全部通道（双击某个通道标签可单独聚焦）";
+    allBtn.addEventListener("click", () => {
+      state.activeCustomCh = channels.map((_, i) => i);
+      buildCustomChannelPills(channels);
+      drawScope();
+    });
+    bar.appendChild(allBtn);
+
     channels.forEach((ch, idx) => {
       const btn = document.createElement("button");
       btn.className = "ch-pill" + (state.activeCustomCh.includes(idx) ? " active" : "");
+      btn.title = "单击开关 · 双击单独查看此通道";
       btn.innerHTML = `<span class="ch-dot" style="background:${ch.color}"></span>${escaped(ch.name)}${ch.unit ? `(${escaped(ch.unit)})` : ""}`;
       btn.addEventListener("click", () => {
         const pos = state.activeCustomCh.indexOf(idx);
@@ -435,6 +577,12 @@
         } else if (pos < 0) {
           state.activeCustomCh.push(idx);
         }
+        buildCustomChannelPills(channels);
+        drawScope();
+      });
+      btn.addEventListener("dblclick", (e) => {
+        e.preventDefault();
+        state.activeCustomCh = [idx];
         buildCustomChannelPills(channels);
         drawScope();
       });
@@ -530,7 +678,7 @@
       if (f) handleUploadFile(f);
       e.target.value = "";
     });
-    ["gen-type", "gen-hz", "gen-sec", "gen-name"].forEach((id) => {
+    ["gen-type", "gen-hz", "gen-sec", "gen-name", "gen-lite-ch"].forEach((id) => {
       $(id).addEventListener("input", refreshSnippet);
     });
     document.querySelectorAll(".gen-mode-tabs .tab-btn").forEach((btn) => {
@@ -538,7 +686,8 @@
         document.querySelectorAll(".gen-mode-tabs .tab-btn").forEach((b) => b.classList.remove("active"));
         btn.classList.add("active");
         state.genMode = btn.dataset.genmode;
-        $("gen-type-wrap").classList.toggle("hidden", state.genMode === "v2");
+        $("gen-type-wrap").classList.toggle("hidden", state.genMode !== "v1");
+        $("gen-lite-ch-wrap").classList.toggle("hidden", state.genMode !== "lite");
         $("gen-v2-editor").classList.toggle("hidden", state.genMode !== "v2");
         if (state.genMode === "v2") renderV2ChannelEditor();
         refreshSnippet();
@@ -629,6 +778,27 @@
     for (const id of ["chk-use-checkpoint", "sel-replay-scope"]) $(id).addEventListener("change", invalidateAnalysis);
     $("btn-run-sim").addEventListener("click", runSimulation);
     $("btn-verify-replay").addEventListener("click", runConsistencyCheck);
+    $("btn-qpid-run").addEventListener("click", () => runQuickPid("run"));
+    $("btn-qpid-est").addEventListener("click", () => runQuickPid("estimate"));
+    $("btn-qpid-clear").addEventListener("click", () => {
+      state.quickPidResult = null;
+      $("btn-qpid-clear").classList.add("hidden");
+      drawScope();
+    });
+    $("scope-norm").addEventListener("click", () => {
+      state.scopeNormalize = !state.scopeNormalize;
+      if (state.scopeNormalize) state.scopeStack = false;
+      $("scope-norm").classList.toggle("active", state.scopeNormalize);
+      $("scope-stack").classList.toggle("active", state.scopeStack);
+      drawScope();
+    });
+    $("scope-stack").addEventListener("click", () => {
+      state.scopeStack = !state.scopeStack;
+      if (state.scopeStack) state.scopeNormalize = false;
+      $("scope-stack").classList.toggle("active", state.scopeStack);
+      $("scope-norm").classList.toggle("active", state.scopeNormalize);
+      drawScope();
+    });
     $("btn-load-buggy").addEventListener("click", () => {
       if (!state.meta) return;
       state.params = structuredClone(state.meta.buggy_params);
@@ -1489,8 +1659,9 @@
   let scopeCache;
   function getScopeSeries() {
     const key = state.scopeView + ":" + state.activeCustomCh.join(",");
-    if (scopeCache?.frames !== state.frames || scopeCache.key !== key || scopeCache.sim !== state.simResult) {
-      scopeCache = { frames: state.frames, sim: state.simResult, key, series: buildScopeSeries() };
+    const qpid = state.quickPidResult;
+    if (scopeCache?.frames !== state.frames || scopeCache.key !== key || scopeCache.sim !== state.simResult || scopeCache.qpid !== qpid) {
+      scopeCache = { frames: state.frames, sim: state.simResult, qpid, key, series: buildScopeSeries() };
     }
     return scopeCache.series;
   }
@@ -1511,7 +1682,10 @@
         });
       }
       if (s) {
-        list.push({ name: "平行宇宙主反馈", color: "#ffffff", data: s.measure, dash: [5, 3], lw: 2.0 });
+        list.push({ name: "平行宇宙主反馈", color: "#e4e4e7", data: s.measure, dash: [5, 3], lw: 1.8 });
+      }
+      if (state.quickPidResult) {
+        list.push({ name: "快速 PID 输出", color: "#e4e4e7", data: state.quickPidResult.series.cmd_out, dash: [4, 3], lw: 1.6 });
       }
       return list;
     }
@@ -1530,6 +1704,9 @@
         { name: "D 项", color: "#d48d59", data: f.map((x) => x.d), dash: [2, 2] },
       ];
       if (s) list.push({ name: "新代码输出", color: "#52b086", data: s.cmd_out, lw: 2.0 });
+      if (state.quickPidResult) {
+        list.push({ name: "快速 PID 输出", color: "#e4e4e7", data: state.quickPidResult.series.cmd_out, dash: [4, 3], lw: 1.8 });
+      }
       return list;
     }
     if (state.scopeView === "power") {
@@ -1581,26 +1758,33 @@
     const first = state.axis.at(view.start);
     const lo = first + (state.axis.times[first] < view.start ? 1 : 0);
     const hi = state.axis.at(view.start + view.span);
-    let minV = Infinity, maxV = -Infinity;
-    for (const sr of series) {
+    const ranges = series.map((sr) => {
+      let mn = Infinity, mx = -Infinity;
       for (let i = lo; i <= hi; i++) {
         const v = sr.data[i];
         if (!Number.isFinite(v)) continue;
-        if (v < minV) minV = v;
-        if (v > maxV) maxV = v;
+        if (v < mn) mn = v;
+        if (v > mx) mx = v;
       }
-    }
-    if (!Number.isFinite(minV)) {
-      minV = -1; maxV = 1;
-    } else if (Math.abs(maxV - minV) < 1e-4) {
+      return { mn, mx, span: Number.isFinite(mn) ? mx - mn : 0 };
+    });
+    const validRanges = ranges.filter((r) => Number.isFinite(r.mn));
+    let minV = validRanges.length ? Math.min(...validRanges.map((r) => r.mn)) : -1;
+    let maxV = validRanges.length ? Math.max(...validRanges.map((r) => r.mx)) : 1;
+    if (Math.abs(maxV - minV) < 1e-4) {
       minV -= 1; maxV += 1;
     } else {
       const margin = (maxV - minV) * 0.1;
       minV -= margin; maxV += margin;
     }
-
+    // 自动提示量级悬殊（例如超时次数 80万 vs 角度 6.28），一键点归一化或分轨
+    const posSpans = validRanges.map((r) => Math.max(r.span, Math.abs(r.mx), Math.abs(r.mn))).filter((x) => x > 1e-6);
+    const bigDisparity = posSpans.length >= 2 && (Math.max(...posSpans) / Math.min(...posSpans)) > 100;
+    const normBtn = $("scope-norm");
+    if (normBtn) normBtn.classList.toggle("suggest", bigDisparity && !state.scopeNormalize && !state.scopeStack);
+    const fmtTick = (v) => (Math.abs(v) >= 100 ? v.toFixed(0) : v.toFixed(2));
     const toX = (i) => padL + view.ratio(i) * pw;
-    const toY = (v) => padT + (1 - (v - minV) / (maxV - minV)) * ph;
+    const toYShared = (v) => padT + (1 - (v - minV) / (maxV - minV)) * ph;
 
     // 网格与 Y 轴刻度
     ctx.strokeStyle = "#222227";
@@ -1608,18 +1792,34 @@
     ctx.font = "10px " + getComputedStyle(document.body).getPropertyValue("--font-mono");
     ctx.fillStyle = "#767680";
     ctx.textAlign = "right";
-    for (let g = 0; g <= 4; g++) {
-      const val = maxV - (g / 4) * (maxV - minV);
-      const y = padT + (g / 4) * ph;
-      ctx.beginPath();
-      ctx.moveTo(padL, y);
-      ctx.lineTo(w - padR, y);
-      ctx.stroke();
-      ctx.fillText(Math.abs(val) >= 100 ? val.toFixed(0) : val.toFixed(2), padL - 6, y + 3);
+    if (state.scopeStack && series.length > 0) {
+      const gap = 4;
+      const lh = Math.max(12, (ph - gap * (series.length - 1)) / series.length);
+      series.forEach((sr, sIdx) => {
+        const y0 = padT + sIdx * (lh + gap);
+        ctx.strokeStyle = "#222227";
+        ctx.strokeRect(padL, y0, pw, lh);
+        const r = ranges[sIdx];
+        ctx.fillStyle = sr.color;
+        ctx.textAlign = "right";
+        ctx.fillText(Number.isFinite(r.mx) ? fmtTick(r.mx) : "—", padL - 6, y0 + 9);
+        ctx.fillText(Number.isFinite(r.mn) ? fmtTick(r.mn) : "—", padL - 6, y0 + lh - 2);
+      });
+    } else {
+      for (let g = 0; g <= 4; g++) {
+        const val = state.scopeNormalize ? (1 - g / 4) : (maxV - (g / 4) * (maxV - minV));
+        const y = padT + (g / 4) * ph;
+        ctx.beginPath();
+        ctx.moveTo(padL, y);
+        ctx.lineTo(w - padR, y);
+        ctx.stroke();
+        ctx.fillText(state.scopeNormalize ? (Math.round(val * 100) + "%") : fmtTick(val), padL - 6, y + 3);
+      }
     }
 
     // X 轴时间刻度
     ctx.textAlign = "center";
+    ctx.fillStyle = "#767680";
     const ticks = Math.max(1, Math.min(5, Math.floor(pw / 90)));
     const scale = view.span >= 1000 ? 1000 : 1;
     const digits = view.span / scale < 1 ? 3 : (scale === 1 ? 1 : 2);
@@ -1639,21 +1839,44 @@
     ctx.fillStyle = "rgba(82, 176, 134, 0.035)";
     ctx.fillRect(fx, padT, w - padR - fx, ph);
 
-    // 绘制折线
-    for (const sr of series) {
+    // 绘制折线（支持常规共轴 / 0~100% 归一化 / PlotJuggler 式多轨分栏）
+    const laneGap = 4;
+    const laneH = series.length > 0 ? Math.max(12, (ph - laneGap * (series.length - 1)) / series.length) : ph;
+    series.forEach((sr, sIdx) => {
+      const r = ranges[sIdx];
+      let yFn = toYShared;
+      if (state.scopeStack) {
+        const y0 = padT + sIdx * (laneH + laneGap);
+        const mn = Number.isFinite(r.mn) ? r.mn : -1;
+        const sp = r.span > 1e-6 ? r.span : 2;
+        const base = r.span > 1e-6 ? mn - sp * 0.08 : mn - 1;
+        const eff = r.span > 1e-6 ? sp * 1.16 : 2;
+        yFn = (v) => y0 + (1 - (v - base) / eff) * laneH;
+      } else if (state.scopeNormalize) {
+        const mn = Number.isFinite(r.mn) ? r.mn : -1;
+        const sp = r.span > 1e-6 ? r.span : 2;
+        const base = r.span > 1e-6 ? mn : mn - 1;
+        yFn = (v) => padT + (1 - (v - base) / sp) * ph;
+      }
       ctx.save();
       ctx.strokeStyle = sr.color;
       ctx.lineWidth = sr.lw || 1.5;
       if (sr.dash) ctx.setLineDash(sr.dash);
       ctx.beginPath();
       state.axis.trace(sr.data, pw, (i, move) => {
-        const x = toX(i), y = toY(sr.data[i]);
+        const x = toX(i), y = yFn(sr.data[i]);
         if (move) ctx.moveTo(x, y);
         else ctx.lineTo(x, y);
       }, view);
       ctx.stroke();
+      if (state.scopeStack) {
+        const y0 = padT + sIdx * (laneH + laneGap);
+        ctx.fillStyle = sr.color;
+        ctx.textAlign = "left";
+        ctx.fillText(sr.name, padL + 6, y0 + 11);
+      }
       ctx.restore();
-    }
+    });
 
     // 分叉点琥珀虚线
     ctx.save();

@@ -33,6 +33,7 @@ import analysis_worker
 import projects
 import csv_log
 import sdk_bundle
+import quick_pid
 from compiler_sandbox import get_compiler_info
 from demo_generator import (
     SAMPLE_METADATA,
@@ -738,13 +739,67 @@ class MandomHandler(BaseHTTPRequestHandler):
                 self._send_json(200, {
                     "ok": True,
                     "app": "Mandom-Studio",
-                    "version": "1.1.0",
+                    "version": "1.2.0",
+                    "api_version": "1.2",
+                    "features": ["csv_preview", "project", "sdk_bundle", "lite_header", "quick_pid"],
                     "port": ACTIVE_PORT,
                     "repo": "https://github.com/joseph44-rm/Mandom-Studio",
                     "compiler": get_compiler_info(),
                     "pyserial_available": HAS_PYSERIAL,
                     "sample_count": len(SAMPLE_METADATA),
                 })
+                return
+
+            if path == "/api/lite_header":
+                hdr_path = STUDIO_DIR.parent / "sdk" / "c" / "mandom_lite.h"
+                self._send_json(200, {
+                    "ok": True,
+                    "filename": "mandom_lite.h",
+                    "content": hdr_path.read_text(encoding="utf-8"),
+                })
+                return
+
+            if path == "/api/snippet_lite":
+                hz = max(1, min(65535, int((qs.get("hz") or ["1000"])[0])))
+                sec = max(1, min(60, int((qs.get("sec") or ["3"])[0])))
+                ch = max(1, min(16, int((qs.get("ch") or ["4"])[0])))
+                frames = max(50, min(12000, hz * sec))
+                ram_bytes = frames * (4 + 4 * ch + 2) + 32
+                hint = (f"极简版静态 RAM ≈ {frames} 帧 × {6 + 4 * ch} B = {ram_bytes} B ({ram_bytes / 1024:.1f} KiB)，"
+                        "无快照、无 DMA 状态机；只需复制 1 个 mandom_lite.h。")
+                vals = ", ".join(["target", "measure", "gyro", "out"][:ch] + [f"ch{i}" for i in range(4, ch)])
+                names_c = ", ".join([f'"{n}"' for n in (["target", "measure", "gyro", "out"][:ch] + [f"ch{i}" for i in range(4, ch)])])
+                code = (
+                    "/* 只需把 sdk/c/mandom_lite.h 这一个文件放进工程（不需要添加任何 .c 文件）\n"
+                    f" * {hint}\n"
+                    " * 比赛 RAM 紧时加编译宏 -DMANDOM_ENABLE=0，静态缓冲区直接变 0 字节。\n"
+                    " */\n"
+                    '#include "mandom_lite.h"\n\n'
+                    f"/* 1) 定义静态黑匣子：名, 通道数, 总帧数({sec}s), 采样频率(Hz) */\n"
+                    f"MANDOM_LITE_DEF(g_bb, {ch}, {frames}, {hz});\n\n"
+                    "/* 2) 控制环末尾塞一行（trig_fault 非 0 时自动冻结，默认留前 80% + 后 20%） */\n"
+                    "void Control_Loop_Step(uint32_t now_us, float target, float measure, float gyro, float out, uint16_t trig_fault)\n"
+                    "{\n"
+                    f"    const float v[{ch}] = {{ {vals} }};\n"
+                    "    g_bb_Push(now_us, v, trig_fault);\n"
+                    "}\n\n"
+                    "/* 3) 停稳后单向导出（任选一种：CSV 直拖 Studio，或 V2 .mandom 带通道名） */\n"
+                    "static int uart_write(const uint8_t *buf, size_t len, void *ctx)\n"
+                    "{\n"
+                    "    (void)ctx;\n"
+                    "    /* 换成你的串口/USB 发送函数，返回 0 表示成功 */\n"
+                    "    return (HAL_UART_Transmit(&huart1, (uint8_t *)buf, (uint16_t)len, 100) == HAL_OK) ? 0 : -1;\n"
+                    "}\n\n"
+                    "void Dump_When_Stopped(void)\n"
+                    "{\n"
+                    "    if (!g_bb_IsFrozen()) return;\n"
+                    f"    static const char *const names[{ch}] = {{ {names_c} }};\n"
+                    "    if (g_bb_DumpCSV(uart_write, NULL, names) == 0) {\n"
+                    "        g_bb_Reset(); /* 发完清空，准备下一次录制 */\n"
+                    "    }\n"
+                    "}\n"
+                )
+                self._send_json(200, {"ok": True, "ram_bytes": ram_bytes, "ram_hint": hint, "code": code})
                 return
 
             if path == "/api/capture/ports":
@@ -948,6 +1003,26 @@ class MandomHandler(BaseHTTPRequestHandler):
                     code = generate_stm32_snippet(int(body["type"]), hz, sec, name, require_state=True)
                 raw = sdk_bundle.build(code, v2, budget, _dedupe_channel_names(channels) if v2 else [])
                 self._send_json(200, {"ok": True, "zip": base64.b64encode(raw).decode()})
+                return
+
+            if path == "/api/quick_pid":
+                sid = str(body.get("sample_id", ""))
+                hdr, frms, _meta, _code = _load_dataset(sid)
+                mapping = body.get("mapping") or {}
+                pid_mode = str(body.get("pid_mode", "position"))
+                if pid_mode not in ("position", "velocity"):
+                    pid_mode = "position"
+                start_idx = int(body.get("start_index", 0))
+                end_raw = body.get("end_index")
+                end_idx = int(end_raw) if end_raw is not None else None
+                if body.get("action") == "estimate":
+                    est = quick_pid.estimate_pid_gains(frms, hdr.sample_rate_hz, mapping, pid_mode, start_idx, end_idx)
+                    self._send_json(200, {"ok": True, "estimate": est})
+                else:
+                    res = quick_pid.run_quick_pid(
+                        frms, hdr.sample_rate_hz, mapping, body.get("params") or {}, pid_mode, start_idx, end_idx
+                    )
+                    self._send_json(200, {"ok": True, "result": res})
                 return
 
             if path == "/api/snippet_v2":

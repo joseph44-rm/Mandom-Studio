@@ -62,7 +62,7 @@
       <header class="topbar">
         <div class="brand">
           <div>
-            <div class="brand-title">Mandom-Studio <span class="badge-tag">独立工程 V1.1</span></div>
+            <div class="brand-title">Mandom-Studio <span class="badge-tag">V1.2</span></div>
             <div class="brand-sub" id="topbar-sub">物理世界的 6 秒“Ctrl+Z”与平行宇宙调试应用</div>
           </div>
         </div>
@@ -215,6 +215,8 @@
                   <button id="cursor-b" title="在播放头设置 B，也可 Alt + 单击波形">设 B</button>
                   <button id="cursor-clear">清除</button>
                   <button id="scope-reset">全览</button>
+                  <button id="scope-norm" title="各通道独立按自身最小/最大值缩放到 0~1 显示（悬停与游标仍显示真实物理值）">归一化</button>
+                  <button id="scope-stack" title="将多个通道上下分轨绘制（类似 PlotJuggler / 逻辑分析仪）">分轨</button>
                   <output id="scope-reading"></output>
                 </div>
                 <div id="custom-ch-bar" class="custom-ch-bar hidden"></div>
@@ -306,8 +308,9 @@
             </div>
 
             <div class="panel editor-card">
-              <div class="inspector-tabs">
+              <div class="inspector-tabs inspector-tabs-3">
                 <button class="itab-btn active" data-itab="params">参数热调</button>
+                <button class="itab-btn" data-itab="quickpid">快速 PID</button>
                 <button class="itab-btn" data-itab="code">C 控制代码</button>
               </div>
 
@@ -318,6 +321,36 @@
                 </div>
                 <div id="param-sliders" class="param-sliders"></div>
                 <div id="fix-hint" class="fix-hint"></div>
+              </div>
+
+              <div id="itab-quickpid" class="itab-body">
+                <p class="qpid-desc">免装 GCC、免改 C 代码。选好通道后直接调 <code>Kp / Ki / Kd</code>，在固定历史输入下秒看控制器输出对比。</p>
+                <div class="qpid-grid">
+                  <label><span>模式</span>
+                    <select id="qpid-mode" class="ctrl-input">
+                      <option value="position">位置式 PID</option>
+                      <option value="velocity">速度式 PID</option>
+                    </select>
+                  </label>
+                  <label><span>目标</span><select id="qpid-target" class="ctrl-input"></select></label>
+                  <label><span>反馈</span><select id="qpid-measure" class="ctrl-input"></select></label>
+                  <label><span>速率（可选）</span><select id="qpid-rate" class="ctrl-input"></select></label>
+                  <label style="grid-column:span 2;"><span>历史实际输出（用于算 RMSE 与估算）</span><select id="qpid-cmd" class="ctrl-input"></select></label>
+                </div>
+                <div class="qpid-params">
+                  <label><span>Kp</span><input id="qpid-kp" type="number" step="any" value="1" class="ctrl-input" /></label>
+                  <label><span>Ki</span><input id="qpid-ki" type="number" step="any" value="0" class="ctrl-input" /></label>
+                  <label><span>Kd</span><input id="qpid-kd" type="number" step="any" value="0" class="ctrl-input" /></label>
+                  <label><span>Kf</span><input id="qpid-kf" type="number" step="any" value="0" class="ctrl-input" /></label>
+                  <label><span>max_out</span><input id="qpid-maxout" type="number" step="any" value="0" min="0" class="ctrl-input" /></label>
+                  <label><span>max_i</span><input id="qpid-maxi" type="number" step="any" value="0" min="0" class="ctrl-input" /></label>
+                </div>
+                <div class="quick-actions" style="margin-top:8px;">
+                  <button type="button" id="btn-qpid-est" class="btn btn-xs btn-secondary">估算初值</button>
+                  <button type="button" id="btn-qpid-run" class="btn btn-xs btn-run-gold">计算输出对比</button>
+                </div>
+                <button type="button" id="btn-qpid-clear" class="btn btn-xs btn-secondary hidden" style="width:100%;margin-bottom:6px;">清除快速 PID 曲线</button>
+                <div id="qpid-result" class="verdict-card">选择通道并点击「计算输出对比」，结果会直接叠画在示波器上。</div>
               </div>
 
               <div id="itab-code" class="itab-body">
@@ -438,17 +471,22 @@
 
           <div class="connect-layout">
             <div class="panel form-card">
-              <div class="gen-mode-tabs">
-                <button class="tab-btn active" data-genmode="v1">V1.0 RM标准(96B)</button>
-                <button class="tab-btn" data-genmode="v2">V2.0 自定义通道</button>
+              <div class="gen-mode-tabs gen-mode-tabs-3">
+                <button class="tab-btn active" data-genmode="lite">极简 3 行</button>
+                <button class="tab-btn" data-genmode="v1">V1.0 标准</button>
+                <button class="tab-btn" data-genmode="v2">V2.0 自定义</button>
               </div>
-              <label class="form-field" id="gen-type-wrap">
+              <label class="form-field hidden" id="gen-type-wrap">
                 <span>车型 / 子系统模板</span>
                 <select id="gen-type" class="ctrl-input">
                   <option value="1">云台单轴旋转系统（Yaw/Pitch）</option>
                   <option value="2">全向/麦轮底盘与 60J 缓冲能量</option>
                   <option value="3">达妙 DM4310 关节 MIT 模式</option>
                 </select>
+              </label>
+              <label class="form-field" id="gen-lite-ch-wrap">
+                <span>录制通道数（float）</span>
+                <input id="gen-lite-ch" class="ctrl-input" type="number" min="1" max="16" value="4" />
               </label>
               <label class="form-field">
                 <span>控制环采样率 (Hz)</span>
@@ -479,8 +517,8 @@
                 <div id="v2-ch-list" class="v2-ch-list"></div>
               </div>
               <div id="gen-ram-hint" class="fix-hint"></div>
-              <button id="btn-gen-pack" class="btn btn-run-gold" style="margin-top: 8px;">下载 C99 接入包</button>
-              <small>含 SDK、配置、示例和说明。默认仅录波，提供完整状态并设置 has_state 后才保存快照。</small>
+              <button id="btn-gen-pack" class="btn btn-run-gold" style="margin-top: 8px;">下载 mandom_lite.h</button>
+              <small id="gen-pack-hint">仅 1 个头文件，无额外 .c 依赖，适合日常调 PID 与快速抓波形。正式比赛需 DMA + 确认保护时切换 V1/V2。</small>
               <button id="btn-gen-copy" class="btn" style="margin-top: 8px;">复制接入代码</button>
             </div>
 
