@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import struct
+import math
 from dataclasses import dataclass, asdict
 from pathlib import Path
 from typing import List, Dict, Any
@@ -281,8 +282,8 @@ class MandomFrame:
                         "heat", "heat_lim", "v_tgt", "v_age", "v_ok", "mode", "aux0"):
                 d[key] = None
         if self.custom_values is not None:
-            d["ch"] = [round(v, 4) for v in self.custom_values]
-        return d
+            d["ch"] = [round(v, 4) if math.isfinite(v) else None for v in self.custom_values]
+        return {key: None if isinstance(v, float) and not math.isfinite(v) else v for key, v in d.items()}
 
 
 def encode_checkpoints_block(checkpoints: List[MandomCheckpoint]) -> bytes:

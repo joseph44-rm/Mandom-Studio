@@ -855,7 +855,7 @@
       <div class="verdict-text">
         <strong>${m.improved ? "✅" : "ℹ️"} 【${modeTitle}】${m.verdict}</strong><br />
         <span style="opacity:0.88">证据说明: ${ev.assumption_note || ""}</span><br />
-        <span style="opacity:0.82">辨识: ${p.label} (R²=${p.r2}) · 快照有效:${res.checkpoint_valid ? "是" : "否"} · 零状态预热:${res.zero_state_warmup ? "是" : "否"} (${si.source_label})</span><br />
+        <span style="opacity:0.82">辨识: ${p.label} (有效样本 ${p.valid_samples}，R²=${p.r2}) · 快照有效:${res.checkpoint_valid ? "是" : "否"} · 零状态预热:${res.zero_state_warmup ? "是" : "否"} (${si.source_label}) ${si.note || ""}</span><br />
         <span style="opacity:0.75">日志:${logId.content_sha256 || "--"} · 代码:${codeTag} · 参数:${paramTag}</span>
       </div>`;
 

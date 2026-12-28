@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import struct
 from typing import Dict, Any, List, Tuple, Optional
 
 from blackbox_codec import MandomCheckpoint, MandomFrame
@@ -15,6 +16,35 @@ from compiler_sandbox import (
     MandomAlgoState,
     make_param_struct,
 )
+
+
+class InvalidValue(ValueError):
+    """记录首个非有限量，扫描时只剔除该候选。"""
+
+
+def _check_values(k, fields, values):
+    if not all(map(math.isfinite, values)):
+        key = next(name for name, x in zip(fields, values) if not math.isfinite(x))
+        raise InvalidValue(f"第 {k} 帧 {key} 出现 NaN 或 Inf")
+
+
+# SDK 的输入与输出全部由 double 构成，状态中的 tick 是无符号整数。
+_INPUT_NAMES = [name for name, _ in MandomAlgoInput._fields_]
+_OUTPUT_NAMES = ["cmd_out", "p_term", "i_term", "d_term"] + [f"aux_out[{i}]" for i in range(4)]
+_STATE_NAMES = [name for name, _ in MandomAlgoState._fields_[:6]] + [f"user_mem[{i}]" for i in range(8)]
+_PARAM_NAMES = ["kp", "ki", "kd", "kf", "max_out", "max_i"] + [f"aux[{i}]" for i in range(8)]
+
+
+def _check_state(k, state):
+    _check_values(k, _STATE_NAMES, struct.unpack_from("6d", state) + tuple(state.user_mem))
+
+
+def _checked_step(k, algo, inp, state, params, out):
+    _check_values(k, _INPUT_NAMES, struct.unpack("12d", inp))
+    _check_state(k, state)
+    algo.step(inp, state, params, out)
+    _check_values(k, _OUTPUT_NAMES, struct.unpack("8d", out))
+    _check_state(k, state)
 
 
 def _solve_linear_3x3(A: List[List[float]], b: List[float]) -> List[float] | None:
@@ -227,7 +257,7 @@ def identify_plant(
         dt_i = dts[i] if i < len(dts) else dt
         if dt_i <= 1e-6 or dt_i > 0.2:
             continue
-        if f_prev.power_24v_mask == 0 or f_cur.power_24v_mask == 0:
+        if not f_prev.power_24v_mask or not f_cur.power_24v_mask or (robot_type == 2 and not (f_prev.power_24v_mask & 2)):
             continue
         if robot_type == 2:
             # 一阶速度模型：d(measure)/dt = a * cmd_out - b * measure - c
@@ -263,7 +293,8 @@ def identify_plant(
     ]
     sol = _solve_linear_3x3(A, [s_ua, s_wa, s_1a])
 
-    if sol is None or sol[0] <= 1e-6 or len(samples) < 10:
+    excited = len(samples) >= 10 and (s_uu - s_u1 ** 2 / len(samples)) > 1e-8 * max(1.0, s_uu)
+    if sol is None or not all(map(math.isfinite, sol)) or sol[0] <= 1e-6 or not excited:
         a, b, c = def_a, def_b, def_c
         label = "激励不足，启用 RM 标准先验模型（预测置信度较低）"
         r2 = 0.0
@@ -330,6 +361,7 @@ def identify_plant(
         "power_model": power_model,
         "label": label,
         "identifiable": identifiable,
+        "valid_samples": len(samples),
         "fit_end_index": end_fit,
         "equiv_inertia": round(1.0 / a, 4),
         "equiv_damping": round(b / a, 4),
@@ -935,7 +967,7 @@ def _prepare_controller_state(
         algo_in.vision_valid = float(f.vision_valid)
         algo_in.vision_age_ms = float(f.vision_age_ms)
         algo_in.ctrl_mode = float(f.ctrl_mode)
-        algo.step(algo_in, state, p_struct, algo_out)
+        _checked_step(k, algo, algo_in, state, p_struct, algo_out)
 
     return state, make_info(
         source=source,
@@ -997,6 +1029,7 @@ def check_replay_consistency(
     dts_all = ts_info["dts"]
 
     p_struct = make_param_struct(params)
+    _check_values(start_index, _PARAM_NAMES, struct.unpack("14d", p_struct))
     state, state_info = _prepare_controller_state(
         frames=frames,
         nominal_dt=nominal_dt,
@@ -1028,6 +1061,7 @@ def check_replay_consistency(
 
     for k in range(start_index, end_index):
         f = frames[k]
+        _check_values(k, ("cmd_out", "p_term", "i_term", "d_term"), (f.cmd_out, f.p_term, f.i_term, f.d_term))
         if f.has_pipeline:
             has_pipeline_fields = True
             if abs(f.aux1 - f.aux2) > 1e-2:
@@ -1051,7 +1085,7 @@ def check_replay_consistency(
         algo_in.vision_age_ms = float(f.vision_age_ms)
         algo_in.ctrl_mode = float(f.ctrl_mode)
 
-        algo.step(algo_in, state, p_struct, algo_out)
+        _checked_step(k, algo, algo_in, state, p_struct, algo_out)
 
         err_cmd = algo_out.cmd_out - f.cmd_out
         abs_err = abs(err_cmd)
@@ -1298,6 +1332,7 @@ def simulate_counterfactual(
     pm = plant["power_model"]
 
     p_struct = make_param_struct(params)
+    _check_values(fork_index, _PARAM_NAMES, struct.unpack("14d", p_struct))
     algo_in = MandomAlgoInput()
     algo_out = MandomAlgoOutput()
 
@@ -1388,10 +1423,8 @@ def simulate_counterfactual(
         algo_in.vision_age_ms = float(f.vision_age_ms)
         algo_in.ctrl_mode = float(f.ctrl_mode)
 
-        algo.step(algo_in, state, p_struct, algo_out)
+        _checked_step(k, algo, algo_in, state, p_struct, algo_out)
         cmd_k = algo_out.cmd_out
-        if not math.isfinite(cmd_k):
-            cmd_k = 0.0
         sim_cmd[k] = round(cmd_k, 3)
         sim_p[k] = round(algo_out.p_term, 3)
         sim_i[k] = round(algo_out.i_term, 3)
@@ -1468,6 +1501,23 @@ def simulate_counterfactual(
     zero_state_warmup = state_info["source"] in ("cold_warmup_full", "cold_warmup_truncated", "missing_bridge_frames")
     prov = provenance if provenance is not None else build_provenance_info(frames, sample_rate_hz, candidate_params=params)
 
+    reasons = []
+    if not plant["identifiable"]:
+        reasons.append("历史激励不足，仅使用先验模型演示")
+    if n - fork_index < 5:
+        reasons.append("评估区间少于 5 帧")
+    if recovery_issue:
+        reasons.append(recovery_issue)
+    if any(not 0 < x <= 1.5 * dt for x in dts_all[fork_index + 1:]):
+        reasons.append("分叉后时间不连续")
+    if max(abs(f.target - sim_measure[fork_index]) for f in frames[fork_index:]) < 1e-6:
+        reasons.append("目标变化过小，无法评价跟踪改善")
+    metrics["recommendation_eligible"] = mode != "shadow" and not reasons
+    if reasons and mode != "shadow":
+        metrics.update(improved=False, verdict_kind="insufficient_evidence",
+                       verdict="、".join(reasons) + "。结果仅供查看，不作调参推荐。")
+    numbers = {key: x for key, x in metrics.items() if isinstance(x, float)}
+    _check_values(n-1, numbers.keys(), tuple(numbers.values()))
     roles = frames[0].valid_roles
     if roles is not None and robot_type != 2:
         if 6 not in roles:
@@ -1488,6 +1538,9 @@ def simulate_counterfactual(
         "state_info": state_info,
         "plant": {
             "label": plant["label"],
+            "identifiable": plant["identifiable"],
+            "valid_samples": plant.get("valid_samples", 0),
+            "source": "none" if mode == "shadow" else ("fit" if plant["identifiable"] else "prior"),
             "r2": plant["r2"],
             "a": round(plant["a"], 5),
             "b": round(plant["b"], 4),
@@ -1538,34 +1591,44 @@ def sweep_parameters(
     plant = identify_plant(frames, dt, robot_type, fork_index,
                            compute_post_fork_residual=mode != "independent_rollout")
     results: List[Dict[str, Any]] = []
+    rejected = []
 
     for kp in kp_values:
         for kd in kd_values:
             p = dict(base_params)
             p["kp"] = kp
             p["kd"] = kd
-            res = simulate_counterfactual(
-                frames=frames,
-                sample_rate_hz=sample_rate_hz,
-                robot_type=robot_type,
-                algo=algo,
-                params=p,
-                fork_index=fork_index,
-                mode=mode,
-                initial_plant_state=initial_plant_state,
-                plant_cache=plant,
-                checkpoints=checkpoints,
-                initial_checkpoint=initial_checkpoint,
-                use_checkpoint=use_checkpoint,
-                scope=scope,
-            )
+            try:
+                res = simulate_counterfactual(
+                    frames=frames,
+                    sample_rate_hz=sample_rate_hz,
+                    robot_type=robot_type,
+                    algo=algo,
+                    params=p,
+                    fork_index=fork_index,
+                    mode=mode,
+                    initial_plant_state=initial_plant_state,
+                    plant_cache=plant,
+                    checkpoints=checkpoints,
+                    initial_checkpoint=initial_checkpoint,
+                    use_checkpoint=use_checkpoint,
+                    scope=scope,
+                )
+            except (InvalidValue, OverflowError) as exc:
+                rejected.append(str(exc))
+                continue
             m = res["metrics"]
+            if not m["recommendation_eligible"]:
+                raise ValueError(m["verdict"])
             # 综合代价分（越低越好；对未完成跟踪/零增益参数施加高额惩罚，杜绝误排第一）
             completion_pen = max(0.0, 75.0 - m["tracking_completion_pct"]) * 5.0
             if robot_type == 2:
                 score = m["sim_cutoffs"] * 100.0 + max(0.0, 25.0 - m["min_sim_buf_j"]) * 3.0 + m["sim_rmse"] * 20.0 + completion_pen
             else:
                 score = m["sim_rmse"] * 2.0 + m["sim_overshoot_pct"] * 0.25 + m["sim_settle_ms"] * 0.01 + completion_pen
+            if not math.isfinite(score):
+                rejected.append("评分非有限")
+                continue
             results.append({
                 "kp": kp,
                 "kd": kd,
@@ -1584,5 +1647,7 @@ def sweep_parameters(
                 "metrics": m,
             })
 
+    if rejected and not results:
+        raise ValueError("所有候选均无效，首个异常 " + rejected[0])
     results.sort(key=lambda r: r["score"])
     return results[:12]

@@ -129,5 +129,31 @@ class OfflineTests(unittest.TestCase):
             self.assertEqual(r["series"]["p24v"][k], 5)
             self.assertEqual(r["series"]["applied_cmd"][k], 0)
 
+    def test_invalid(self):
+        h, f, m, code = server._load_dataset("gimbal_crash")
+        class Bad:
+            def step(self, i, s, p, out):
+                out.cmd_out = float("nan")
+        with self.assertRaisesRegex(ValueError, "cmd_out"):
+            sim.simulate_counterfactual(f, 1000, 1, Bad(), m["fixed_params"], 2400, "shadow",
+                                        checkpoints=h.checkpoints)
+        for mode in ("independent_rollout", "closed_loop"):
+            r = sim.simulate_counterfactual(f, 1000, 1, compile_c_algo(code), m["fixed_params"], 0,
+                                           mode, checkpoints=h.checkpoints)
+            self.assertFalse(r["metrics"]["improved"])
+            self.assertFalse(r["plant"]["identifiable"])
+
+
+    def test_bad_candidate(self):
+        h, f, m, code = server._load_dataset("gimbal_crash")
+        a = compile_c_algo(code)
+        ranked = sim.sweep_parameters(f, 1000, 1, a, m["fixed_params"], 2400,
+                                      [float("nan"), 680], [26], checkpoints=h.checkpoints)
+        self.assertEqual([r["kp"] for r in ranked], [680])
+        for row in f:
+            row.aux4 = row.cmd_out = 12
+        self.assertFalse(sim.identify_plant(f, .001, 1, 2400)["identifiable"])
+
+
 if __name__ == "__main__":
     unittest.main()
