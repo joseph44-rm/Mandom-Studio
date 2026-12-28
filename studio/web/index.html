@@ -13,7 +13,7 @@
   <div id="drop-overlay" class="drop-overlay hidden">
     <div class="drop-card">
       <div class="drop-icon">⏪</div>
-      <h2>松开即可导入 .mandom 黑匣子文件</h2>
+      <h2>松开即可打开日志 / 工程 黑匣子文件</h2>
       <p>自动执行 CRC16 校验并跳转至时空调试台</p>
     </div>
   </div>
@@ -75,9 +75,11 @@
 
           <label class="btn btn-secondary file-btn">
             导入 .mandom
-            <input id="file-input" type="file" accept=".mandom,.bin" hidden />
+            <input id="file-input" type="file" accept=".mandom,.bin,.mandomproj" hidden />
           </label>
 
+          <button id="project-edit" class="btn btn-secondary">绑定工程</button>
+          <button id="project-save" class="btn btn-green-outline hidden" title="保存日志、工程基线和视图，不覆盖基线为试调参数">保存工程</button>
           <button id="btn-open-sweep" class="btn btn-secondary">批量自动调参</button>
         </div>
 
@@ -104,7 +106,7 @@
                 </button>
                 <label class="btn btn-secondary hero-cta-sec">
                   导入真机 .mandom 文件
-                  <input type="file" accept=".mandom,.bin" hidden id="home-file-input" />
+                  <input type="file" accept=".mandom,.bin,.mandomproj" hidden id="home-file-input" />
                 </label>
                 <button class="btn btn-secondary hero-cta-sec" id="btn-go-connect">
                   生成 STM32 接入代码
@@ -680,6 +682,19 @@
     </div>
   </div>
 
+  <dialog id="project-dialog" class="work-dialog">
+    <header><strong>工程基线</strong><button class="btn btn-secondary" id="project-close">关闭</button></header>
+    <p>核对记录时使用的控制算法和参数。工程文件包含原始日志、基线和视图，自检通过后才能试算新参数。</p>
+    <div class="work-grid"><label>工程名<input class="ctrl-input" id="project-name" maxlength="80"></label>
+      <label>对象模型<select class="ctrl-input" id="project-model"><option value="1">云台 / 单轴旋转</option><option value="2">底盘功率</option><option value="3">MIT 关节</option></select></label></div>
+    <div id="project-map" class="work-grid"></div>
+    <label class="btn btn-secondary file-btn">读取 .c、参数 .json 或复用其他工程配置<input type="file" hidden id="project-file" accept=".c,.json,.mandomproj"></label>
+    <div class="work-grid"><label>基线源码 · Mandom_AlgoStep<textarea spellcheck="false" id="project-code"></textarea></label>
+      <label>基线参数 · JSON<textarea spellcheck="false" id="project-params"></textarea></label></div>
+    <label><input type="checkbox" id="project-confirm"> 我已核对通道、单位及算法参数，信任这份源码</label>
+    <footer><span id="project-error" role="alert"></span><button class="btn btn-run-gold" id="project-apply">应用基线</button></footer>
+  </dialog>
+  <script src="/static/project.js"></script>
   <script src="/static/model3d.js"></script>
   <script src="/static/time_axis.js"></script>
   <script src="/static/app.js"></script>

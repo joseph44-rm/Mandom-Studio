@@ -30,6 +30,7 @@ from blackbox_codec import (
     load_mandom_file,
 )
 import analysis_worker
+import projects
 from compiler_sandbox import get_compiler_info
 from demo_generator import (
     SAMPLE_METADATA,
@@ -49,7 +50,7 @@ UPLOAD_CACHE: Dict[str, Tuple[MandomHeader, List[MandomFrame], Dict[str, Any]]] 
 CAPTURE_MANAGER = SerialCaptureManager(captures_dir=CAPTURES_DIR)
 
 
-def _build_upload_payload(filename: str, raw: bytes) -> Dict[str, Any]:
+def _build_upload_payload(filename: str, raw: bytes, project=None) -> Dict[str, Any]:
     """解析 .mandom 并按内容 SHA256 指纹匹配基线（供 /api/upload 与 /api/capture/open 共用）。"""
     hdr, frms = decode_mandom(raw)
     uid = f"upload_{uuid.uuid4().hex[:8]}"
@@ -96,6 +97,9 @@ def _build_upload_payload(filename: str, raw: bytes) -> Dict[str, Any]:
         "fixed_params": base_meta["fixed_params"],
         "sweep_ranges": base_meta["sweep_ranges"],
     }
+    source = dict(filename=filename, content_b64=base64.b64encode(raw).decode(), sha256=raw_sha)
+    if project is not None:
+        projects.configure(hdr, frms, project, meta)
     UPLOAD_CACHE[uid] = (hdr, frms, meta)
     events = extract_events(frms, hdr.trigger_index if hdr.trigger_reason else -1)
     return {
@@ -103,7 +107,8 @@ def _build_upload_payload(filename: str, raw: bytes) -> Dict[str, Any]:
         "sample_id": uid,
         "header": hdr.to_dict(),
         "meta": meta,
-        "code": get_sample_code(fallback_id),
+        "source": source,
+        "code": project["code"] if project else get_sample_code(fallback_id),
         "events": events,
         "frames": [f.to_compact_dict() for f in frms],
     }
@@ -555,7 +560,7 @@ def _load_dataset(sample_id: str) -> Tuple[MandomHeader, List[MandomFrame], Dict
         fallback_id = meta.get("matched_sample_id") or (
             "chassis_power" if hdr.robot_type == 2 else ("dm4310_mit" if hdr.robot_type == 3 else "gimbal_crash")
         )
-        return hdr, frms, meta, get_sample_code(fallback_id)
+        return hdr, frms, meta, meta["project"]["code"] if "project" in meta else get_sample_code(fallback_id)
 
     if sample_id not in SAMPLE_METADATA:
         raise FileNotFoundError(f"未找到指定样本: {sample_id}")
@@ -600,8 +605,10 @@ def _make_provenance(
             "binding_mode": meta.get("binding_mode", "unbound_view_only"),
             "algo_file": meta.get("algo_file", "未绑定") if is_bound else "未绑定基线代码",
         }
-        base_params = meta.get("buggy_params") if is_bound else None
-        if not is_bound:
+        if "project" in meta:
+            log_meta["algo_file"] = "用户声明的工程基线"
+        base_params = meta.get("buggy_params") if is_bound or "project" in meta else None
+        if not is_bound and "project" not in meta:
             baseline_code = ""
     return build_provenance_info(
         frames=frms,
@@ -756,10 +763,17 @@ class MandomHandler(BaseHTTPRequestHandler):
             if path == "/api/sample":
                 sid = (qs.get("id") or ["gimbal_crash"])[0]
                 hdr, frms, meta, code = _load_dataset(sid)
+                if sid in SAMPLE_METADATA:
+                    raw = (SAMPLES_DIR / meta["filename"]).read_bytes()
+                    source = dict(filename=meta["filename"], content_b64=base64.b64encode(raw).decode(),
+                                  sha256=hashlib.sha256(raw).hexdigest())
+                else:
+                    source = None
                 events = extract_events(frms, hdr.trigger_index if hdr.trigger_reason else -1)
                 self._send_json(200, {
                     "ok": True,
                     "sample_id": sid,
+                    "source": source,
                     "header": hdr.to_dict(),
                     "meta": meta,
                     "code": code,
@@ -793,6 +807,16 @@ class MandomHandler(BaseHTTPRequestHandler):
 
             if path == "/api/cancel":
                 self._send_json(200, dict(ok=True, cancelled=analysis_worker.cancel(str(body.get("job_id", "")))))
+                return
+
+            if path == "/api/project":
+                source, config = body["source"], body["config"]
+                raw = base64.b64decode(source["content_b64"], validate=True)
+                if hashlib.sha256(raw).hexdigest() != source["sha256"]:
+                    raise ValueError("工程内的日志与原始指纹不一致")
+                if body.get("project_hash") is not None and projects.signature(config) != body["project_hash"]:
+                    raise ValueError("工程配置已变化，请重新核对代码、参数和通道")
+                self._send_json(200, _build_upload_payload(source["filename"], raw, config))
                 return
 
             if path == "/api/upload":
@@ -849,7 +873,11 @@ class MandomHandler(BaseHTTPRequestHandler):
                 numeric_only = (path == "/api/verify_replay" and body.get("confirm_numeric_only") is True
                                 and isinstance(body.get("code"), str) and body["code"].strip()
                                 and isinstance(body.get("params"), dict) and bool(body["params"]))
-                if missing or not (bound or numeric_only):
+                project = meta.get("project")
+                if project and path != "/api/verify_replay" and not meta.get("baseline_passed"):
+                    self._send_json(422, dict(ok=False, error="请先用当前工程基线通过自检"))
+                    return
+                if missing or not (bound or numeric_only or project):
                     reason = "缺少或无法唯一确定通道 " + "、".join(missing) if missing else "未绑定算法及参数基线"
                     self._send_json(422, {"ok": False, "error": reason + "，仅可查看原始波形"})
                     return
@@ -874,6 +902,17 @@ class MandomHandler(BaseHTTPRequestHandler):
                 if path == "/api/verify_replay":
                     options.update(start_index=int(body.get("start_index", 0)), end_index=body.get("end_index"))
                 response = analysis_worker.run_job(str(body.get("job_id") or ""), path[5:], source, options)
+                if project and path == "/api/verify_replay":
+                    report = response["report"]
+                    baseline = source == default_code and params == project["params"]
+                    if baseline:
+                        enough = report["end_index"] - report["start_index"] >= 5
+                        meta["baseline_passed"] = (enough and report["level"] == "pass"
+                                                   and report["first_divergence"] is None)
+                        if not enough:
+                            report.update(level="warn", verdict="用于工程自检的区间至少需要 5 帧")
+                    report.update(evidence_kind="user_project", baseline_identity_verified=False,
+                                  baseline_passed=bool(meta.get("baseline_passed")))
                 self._send_json(200, response)
                 return
 

@@ -1417,3 +1417,16 @@ html, body {
   padding-top: 6px;
   border-top: 1px solid var(--border-soft);
 }
+
+.work-dialog { width:min(820px,92vw); max-height:90vh; overflow:auto; border:1px solid var(--border); border-radius:12px; padding:22px; background:#111925; color:#e3ebf8; font-size:13px; margin:auto; }
+.work-dialog::backdrop { background:#030710bc; }
+.work-dialog header,.work-dialog footer { display:flex; justify-content:space-between; align-items:center; gap:16px; }
+.work-dialog strong { font-size:18px; }
+.work-dialog p { color:#abc0da; line-height:1.7; margin:12px 0; }
+.work-dialog footer { margin-top:14px; color:#ff9393; }
+.work-dialog footer button { width:auto; flex:none; }
+.work-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; margin:14px 0; }
+.work-grid label { display:grid; gap:6px; min-width:0; }
+.work-grid :is(select,input,textarea) { width:100%; min-width:0; }
+.work-grid textarea { height:200px; background:#090e17; color:#c8dcf1; border:1px solid var(--border); border-radius:6px; padding:10px; font:12px/1.5 var(--font-mono); resize:vertical; }
+@media (max-width:1450px) { .brand-sub,.topbar-status .status-pill,.select-wrap span {display:none} .topbar-controls .btn {padding:7px 9px} }

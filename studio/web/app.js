@@ -43,6 +43,7 @@
   };
 
   const $ = (id) => document.getElementById(id);
+  const escaped = text => { const span = document.createElement("span"); span.textContent = text; return span.innerHTML; };
 
   function switchPage(pageName) {
     state.page = pageName;
@@ -219,6 +220,8 @@
   const jobs = new Map();
 
   function analysisAvailable(kind) {
+    if (state.meta?.project) return state.appInfo?.compiler?.available !== false &&
+      (kind === "verify_replay" || state.meta.baseline_passed);
     const numeric = kind === "verify_replay" && state.meta?.numeric_comparison_available;
     return state.sampleId && (state.meta?.binding_verified !== false || numeric) && state.appInfo?.compiler?.available !== false;
   }
@@ -231,6 +234,7 @@
     $("btn-verify-replay").textContent = jobs.has("verify_replay") ? "校验中…" : (state.meta?.numeric_comparison_available ? "仅比对数值" : "🔍 自检");
     $("btn-exec-sweep").disabled = blocked || jobs.has("sweep") || state.simMode === "shadow";
     for (const id of ["btn-open-sweep", "btn-load-fixed", "btn-load-buggy"]) $(id).disabled = blocked;
+    if (state.meta?.project) $("btn-load-buggy").disabled = false;
     $("cancel-analysis").classList.toggle("hidden", jobs.size === 0);
     $("cancel-sweep").classList.toggle("hidden", !jobs.has("sweep"));
   }
@@ -297,7 +301,36 @@
     applyLoadedDataset(data);
   }
 
+  const openProject = projectEditor(state, (data, view) => {
+    datasetVersion++;
+    applyLoadedDataset(data);
+    if (view) {
+      const radio = [...document.querySelectorAll('input[name="sim-mode"]')].find(el => el.value === view.mode);
+      if (radio) { radio.checked = true; state.simMode = radio.value; }
+      $("chk-use-checkpoint").checked = view.checkpoint !== false;
+      $("sel-replay-scope").value = view.scope === "truncated_log" ? view.scope : "select_in_log";
+      if (Number.isInteger(view.fork) && view.fork >= 0 && view.fork < state.frames.length) {
+        state.playIdx = state.forkIdx = view.fork;
+        state.playTime = state.axis.times[view.fork];
+      }
+      if (state.header.is_v2 && Array.isArray(view.channels)) {
+        const active = state.activeCustomCh.filter(i => view.channels.includes(i));
+        if (active.length) state.activeCustomCh = active;
+        buildCustomChannelPills(state.header.channels);
+      }
+      [...document.querySelectorAll("#scope-tabs .tab-btn")].find(b => b.dataset.view === view.tab && !b.classList.contains("hidden"))?.click();
+      invalidateAnalysis();
+    }
+    switchPage("studio");
+  });
+
   function applyLoadedDataset(data) {
+    state.source = data.source;
+    const project = !!data.meta.project;
+    $("project-save").classList.toggle("hidden", !project);
+    $("project-edit").textContent = project ? "工程设置" : "绑定工程";
+    $("btn-load-fixed").classList.toggle("hidden", project);
+    $("btn-load-buggy").textContent = project ? "恢复基线" : "恢复翻车原参";
     state.sampleId = data.sample_id;
     state.header = data.header;
     state.meta = data.meta;
@@ -342,6 +375,7 @@
       }
     }
     $("fix-hint").textContent = `💡 参考修复思路：${data.meta.fix_summary}`;
+    if (project) $("fix-hint").textContent = data.meta.fix_summary;
     $("code-filename").textContent = data.meta.algo_file || "algo.c";
     $("code-editor").value = state.code;
     $("compile-error").classList.add("hidden");
@@ -361,7 +395,7 @@
     channels.forEach((ch, idx) => {
       const btn = document.createElement("button");
       btn.className = "ch-pill" + (state.activeCustomCh.includes(idx) ? " active" : "");
-      btn.innerHTML = `<span class="ch-dot" style="background:${ch.color}"></span>${ch.name}${ch.unit ? `(${ch.unit})` : ""}`;
+      btn.innerHTML = `<span class="ch-dot" style="background:${ch.color}"></span>${escaped(ch.name)}${ch.unit ? `(${escaped(ch.unit)})` : ""}`;
       btn.addEventListener("click", () => {
         const pos = state.activeCustomCh.indexOf(idx);
         if (pos >= 0 && state.activeCustomCh.length > 1) {
@@ -380,7 +414,8 @@
     const vc = $("verdict-card");
     vc.className = "verdict-card";
     vc.innerHTML = `<div class="verdict-text">已定位推荐分叉点 <strong>${frameTimeStr(state.forkIdx)}</strong>。可先点击【✨ 填入参考修复参数】或直接修改 C 代码后推演。</div>`;
-    if (!analysisAvailable()) vc.textContent = state.meta?.binding_warning || "当前可查看波形。运行控制器需要 GCC 或 Clang。";
+    if (state.meta?.project) vc.textContent = state.meta.baseline_passed ? "工程基线已核对，等待推演" : "请先用工程基线自检，至少保留 5 帧。";
+    else if (!analysisAvailable()) vc.textContent = state.meta?.binding_warning || "当前可查看波形。运行控制器需要 GCC 或 Clang。";
     $("metrics-grid").innerHTML = "";
   }
 
@@ -565,6 +600,12 @@
     $("btn-load-buggy").addEventListener("click", () => {
       if (!state.meta) return;
       state.params = structuredClone(state.meta.buggy_params);
+      if (state.meta.project) {
+        $("code-editor").value = state.meta.project.code;
+        syncSliders();
+        invalidateAnalysis();
+        return;
+      }
       syncSliders();
       invalidateAnalysis();
       runSimulation();
@@ -594,6 +635,7 @@
 
     // 键盘快捷键
     window.addEventListener("keydown", (e) => {
+      if (document.querySelector("dialog[open]") || e.target.tagName === "SELECT") return;
       if (e.target.tagName === "TEXTAREA" || e.target.tagName === "INPUT") return;
       if (e.code === "Space") {
         e.preventDefault();
@@ -785,6 +827,11 @@
   async function handleUploadFile(file) {
     const version = ++datasetVersion;
     invalidateAnalysis();
+    if (file.name.toLowerCase().endsWith(".mandomproj")) {
+      try { await openProject(file, () => version === datasetVersion); }
+      catch (err) { alert("打开工程失败 " + err.message); }
+      return;
+    }
     const buf = await file.arrayBuffer();
     const bytes = new Uint8Array(buf);
     let binary = "";
@@ -848,10 +895,15 @@
       if (!data) return;
       if (!data.ok) {
         card.className = "verdict-card warn";
-        card.innerHTML = `<div class="verdict-text">一致性校验失败：${data.error}</div>`;
+        card.textContent = "一致性校验失败 " + data.error;
         return;
       }
       const r = data.report;
+      if (state.meta.project) {
+        state.meta.baseline_passed = r.baseline_passed;
+        refreshActions();
+        $("scene-bug").textContent = r.baseline_passed ? "工程基线数值一致，可离线推演。固件身份未独立核实。" : "基线未通过，请核对记录、起点与参数。";
+      }
       const si = r.state_info;
       const cls = r.level === "pass" ? "good" : (r.level === "warn" ? "caution" : "warn");
       const icon = r.level === "pass" ? "✅" : (r.level === "warn" ? "⚠️" : "❌");
@@ -877,7 +929,7 @@
       card.innerHTML = `
         <div class="verdict-text">
           <strong>${icon} ${r.verdict}</strong><br />
-          <span>日志身份: ${logId.filename || "--"} (SHA:${logId.content_sha256 || "--"}) · 基线代码: ${codeId.algo_file || "--"}(${codeMatchTxt}) · 参数: ${paramMatchTxt}</span><br />
+          <span>日志身份: ${escaped(logId.filename || "--")} (SHA:${logId.content_sha256 || "--"}) · 基线代码: ${codeId.algo_file || "--"}(${codeMatchTxt}) · 参数: ${paramMatchTxt}</span><br />
           <span>快照有效: <strong>${r.checkpoint_valid ? "是" : "否"}</strong> · 零状态预热: <strong>${r.zero_state_warmup ? "是" : "否"}</strong> · 来源: ${si.source_label} (快照:${ckText}，预热:${si.warmup_steps}帧)</span><br />
           <span>输出误差: RMSE=${r.cmd_rmse} / Max=${r.cmd_max_err} · 首次分歧: <strong>${divTxt}</strong></span><br />
           <span>语义: ${si.checkpoint_semantics_label} · ${pidText}${pipeText}</span><br />
@@ -1480,7 +1532,7 @@
     const series = getScopeSeries();
     const lines = [`<strong>t = ${(state.frames[idx].t / 1000).toFixed(3)}s</strong>`];
     for (const s of series) {
-      lines.push(`<span style="color:${s.color}">■</span> ${s.name}: ${s.data[idx]?.toFixed(2) ?? "未记录"}`);
+      lines.push(`<span style="color:${s.color}">■</span> ${escaped(s.name)}: ${s.data[idx]?.toFixed(2) ?? "未记录"}`);
     }
     tip.innerHTML = lines.join("<br />");
     tip.classList.remove("hidden");
