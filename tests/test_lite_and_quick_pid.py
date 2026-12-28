@@ -189,6 +189,35 @@ int main(int argc, char **argv) {
         self.assertEqual(qres["result"]["compared_frames"], 40)
         self.assertEqual(len(qres["result"]["series"]["cmd_out"]), 40)
 
+    def test_formula_wrap_compiles_with_gcc(self):
+        import algo_wrap
+        from compiler_sandbox import MandomAlgoInput, MandomAlgoOutput, MandomAlgoParam, MandomAlgoState, compile_c_algo
+
+        st, resp = _post_json("/api/wrap_formula", {"action": "simple_template"})
+        self.assertEqual(st, 200)
+        st, wrapped = _post_json("/api/wrap_formula", {"action": "wrap", "formula": resp["code"]})
+        self.assertEqual(st, 200)
+        self.assertIn("Mandom_AlgoStep", wrapped["code"])
+
+        # 实编译并调用两拍验证状态（integral）跨拍持久化且无隐藏 static 状态
+        algo = compile_c_algo(wrapped["code"], force_fresh_instance=True)
+        inp = MandomAlgoInput(dt=0.01, target=10.0, measure=6.0, rate=2.0)
+        state = MandomAlgoState()
+        param = MandomAlgoParam(kp=5.0, ki=10.0, kd=1.0, kf=0.0, max_out=100.0, max_i=50.0)
+        out = MandomAlgoOutput()
+        algo.step(inp, state, param, out)
+        # err=4, p=20, integral=0.04, i=0.4, d=-2 -> 18.4
+        self.assertAlmostEqual(out.cmd_out, 18.4, places=5)
+        self.assertAlmostEqual(state.integral, 0.04, places=5)
+        algo.step(inp, state, param, out)
+        # integral=0.08, i=0.8 -> 18.8
+        self.assertAlmostEqual(out.cmd_out, 18.8, places=5)
+        self.assertAlmostEqual(state.tick, 2)
+
+        # 标准模板也必须可实编译
+        algo_std = compile_c_algo(algo_wrap.STANDARD_C_TEMPLATE, force_fresh_instance=True)
+        self.assertIsNotNone(algo_std)
+
 
 if __name__ == "__main__":
     unittest.main()

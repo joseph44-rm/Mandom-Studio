@@ -34,6 +34,7 @@ import projects
 import csv_log
 import sdk_bundle
 import quick_pid
+import algo_wrap
 from compiler_sandbox import get_compiler_info
 from demo_generator import (
     SAMPLE_METADATA,
@@ -1003,6 +1004,17 @@ class MandomHandler(BaseHTTPRequestHandler):
                     code = generate_stm32_snippet(int(body["type"]), hz, sec, name, require_state=True)
                 raw = sdk_bundle.build(code, v2, budget, _dedupe_channel_names(channels) if v2 else [])
                 self._send_json(200, {"ok": True, "zip": base64.b64encode(raw).decode()})
+                return
+
+            if path == "/api/wrap_formula":
+                action = str(body.get("action", "wrap"))
+                if action == "simple_template":
+                    self._send_json(200, {"ok": True, "code": algo_wrap.SIMPLE_PID_FORMULA})
+                elif action == "standard_template":
+                    self._send_json(200, {"ok": True, "code": algo_wrap.STANDARD_C_TEMPLATE})
+                else:
+                    wrapped = algo_wrap.wrap_formula_to_c(str(body.get("formula", "")))
+                    self._send_json(200, {"ok": True, "code": wrapped})
                 return
 
             if path == "/api/quick_pid":

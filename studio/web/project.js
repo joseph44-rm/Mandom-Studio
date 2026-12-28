@@ -73,16 +73,44 @@ function projectEditor(state, apply) {
     apply(result, doc.view);
     dlg.close();
   }
+  async function callWrap(action, formula = "") {
+    try {
+      const res = await fetch("/api/wrap_formula", {
+        method: "POST", headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({action, formula}),
+      }).then(r => r.json());
+      if (!res.ok) throw Error(res.error);
+      $("project-code").value = res.code;
+      $("project-error").textContent = "";
+    } catch (err) {
+      $("project-error").textContent = err.message;
+    }
+  }
+  $("project-tpl-formula").onclick = () => callWrap("simple_template");
+  $("project-tpl-std").onclick = () => callWrap("standard_template");
+  $("project-wrap-formula").onclick = () => callWrap("wrap", $("project-code").value);
+
   $("project-apply").onclick = async () => {
     const src = state.source;
     try {
       if (!$("project-confirm").checked) throw Error("请核对通道和基线，确保源码可信后勾选确认。");
+      // 如果用户直接粘贴了简洁公式，应用前自动套壳成标准 C99 Mandom_AlgoStep
+      let codeText = $("project-code").value;
+      if (codeText.trim() && !codeText.includes("Mandom_AlgoStep")) {
+        const w = await fetch("/api/wrap_formula", {
+          method: "POST", headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({action: "wrap", formula: codeText}),
+        }).then(r => r.json());
+        if (!w.ok) throw Error(w.error);
+        codeText = w.code;
+        $("project-code").value = codeText;
+      }
       const mapping = {};
       for (const el of dlg.querySelectorAll("[data-field]")) {
         if (el.value !== "") mapping[el.dataset.field] = Number(el.value);
       }
       const config = {name:$("project-name").value.trim(), model:Number($("project-model").value), mapping,
-        code:$("project-code").value, params:JSON.parse($("project-params").value)};
+        code:codeText, params:JSON.parse($("project-params").value)};
       $("project-apply").disabled = true;
       await bind({source:src, config}, () => dlg.open && src === state.source);
     } catch (err) { $("project-error").textContent = err.message; }

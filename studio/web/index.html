@@ -750,7 +750,15 @@
       <label>对象模型<select class="ctrl-input" id="project-model"><option value="1">云台 / 单轴旋转</option><option value="2">底盘功率</option><option value="3">MIT 关节</option></select></label></div>
     <div id="project-map" class="work-grid"></div>
     <label class="btn btn-secondary file-btn">读取 .c、参数 .json 或复用其他工程配置<input type="file" hidden id="project-file" accept=".c,.json,.mandomproj"></label>
-    <div class="work-grid"><label>基线源码 · Mandom_AlgoStep<textarea spellcheck="false" id="project-code"></textarea></label>
+    <div style="display:flex;gap:6px;flex-wrap:wrap;margin:10px 0 4px;">
+      <button type="button" class="btn btn-xs btn-secondary" id="project-tpl-formula">填入极简公式模板（免结构体）</button>
+      <button type="button" class="btn btn-xs btn-secondary" id="project-wrap-formula">公式 → 自动套壳成标准 C</button>
+      <button type="button" class="btn btn-xs btn-secondary" id="project-tpl-std">填入标准 C 模板</button>
+    </div>
+    <small style="color:var(--text-subtle);display:block;margin-bottom:6px;">
+      公式可用变量：<code>dt target measure rate</code> · 参数 <code>kp ki kd kf max_out max_i aux[0..7]</code> · 状态 <code>integral prev_err last_out mem[0..7]</code> · 输出 <code>out p i d</code> · <code>clamp(x,限幅)</code>
+    </small>
+    <div class="work-grid"><label>基线源码（极简公式或 Mandom_AlgoStep）<textarea spellcheck="false" id="project-code"></textarea></label>
       <label>基线参数 · JSON<textarea spellcheck="false" id="project-params"></textarea></label></div>
     <label><input type="checkbox" id="project-confirm"> 我已核对通道、单位及算法参数，信任这份源码</label>
     <footer><span id="project-error" role="alert"></span><button class="btn btn-run-gold" id="project-apply">应用基线</button></footer>
