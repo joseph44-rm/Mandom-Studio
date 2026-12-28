@@ -1,6 +1,8 @@
 """复查 36e7786 的离线回归。不需要串口或硬件。"""
 import copy
 import subprocess
+import threading
+from unittest.mock import patch
 import sys
 import tempfile
 import unittest
@@ -9,6 +11,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "studio"))
 import server
+import analysis_worker
 import sim_engine as sim
 from blackbox_codec import MandomChannelDesc, MandomHeader, encode_mandom_v2
 from compiler_sandbox import compile_c_algo, find_c_compiler
@@ -217,6 +220,39 @@ int main(void) {
                 subprocess.run([find_c_compiler(), "-std=c99", "-Wall", "-Wextra", "-Werror", f"-I{sdk}",
                                 str(src), *map(str, sdk.glob("*.c")), "-o", str(exe), "-lm"], check=True)
                 subprocess.run([str(exe)], check=True, timeout=10)
+
+
+    def test_worker_recovery(self):
+        body = dict(sample_id="gimbal_crash", mode="shadow", fork_index=2400)
+        c = """
+#include "mandom_algo_api.h"
+#include <stdlib.h>
+void Mandom_AlgoStep(const MandomAlgoInput_t *i, MandomAlgoState_t *s,
+                     const MandomAlgoParam_t *p, MandomAlgoOutput_t *o) { ACTION }
+"""
+        status, error = _post_json("/api/simulate", dict(body, code=c.replace("ACTION", "exit(9);")))
+        self.assertEqual(status, 400)
+        self.assertIn("异常退出", error["error"])
+        slow = dict(body, code=c.replace("ACTION", "for(;;){}"), job_id="slow")
+        with patch.object(analysis_worker, "TIMEOUT_S", 1.5):
+            status, error = _post_json("/api/simulate", slow)
+        self.assertEqual(status, 400)
+        self.assertIn("超时", error["error"])
+        result = []
+        thread = threading.Thread(target=lambda: result.append(_post_json("/api/simulate", slow)))
+        thread.start()
+        self.assertTrue(_wait_until(lambda: "slow" in analysis_worker._active, timeout_s=10))
+        self.assertTrue(_post_json("/api/cancel", {"job_id": "slow"})[1]["cancelled"])
+        thread.join(10)
+        self.assertIn("取消", result[0][1]["error"])
+        self.assertFalse(analysis_worker._active)
+        self.assertEqual(_post_json("/api/simulate", body)[0], 200)
+        # 隐式 static 状态必须在同一任务内的每个候选重新初始化。
+        source = c.replace("ACTION", "static int n; o->cmd_out=++n;")
+        status, data = _post_json("/api/sweep", dict(body, code=source, mode="independent_rollout",
+                                                   kp_values=[4, 5], kd_values=[2]))
+        self.assertEqual(status, 200, data.get("error"))
+        self.assertEqual([row["peak_cmd"] for row in data["ranking"]], [2100, 2100])
 
 
 if __name__ == "__main__":

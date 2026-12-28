@@ -177,6 +177,12 @@ class CompiledAlgo:
         ]
         self._step_fn.restype = None
 
+    def fresh_instance(self) -> "CompiledAlgo":
+        """独立动态库映像，防止扫描候选之间共享函数 static 或全局状态。"""
+        copy = self.lib_path.with_name(f"candidate_{uuid.uuid4().hex}{self.lib_path.suffix}")
+        shutil.copyfile(self.lib_path, copy)
+        return CompiledAlgo(copy, self.compile_ms, cache_hit=True)
+
     def step(
         self,
         algo_in: MandomAlgoInput,

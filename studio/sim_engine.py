@@ -1603,7 +1603,7 @@ def sweep_parameters(
                     frames=frames,
                     sample_rate_hz=sample_rate_hz,
                     robot_type=robot_type,
-                    algo=algo,
+                    algo=algo.fresh_instance() if isinstance(algo, CompiledAlgo) else algo,
                     params=p,
                     fork_index=fork_index,
                     mode=mode,

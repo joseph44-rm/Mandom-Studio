@@ -22,7 +22,6 @@ STUDIO_DIR = Path(__file__).resolve().parent
 if str(STUDIO_DIR) not in sys.path:
     sys.path.insert(0, str(STUDIO_DIR))
 
-from sim_engine import missing_inputs
 from blackbox_codec import (
     MandomFrame,
     MandomHeader,
@@ -30,14 +29,15 @@ from blackbox_codec import (
     extract_events,
     load_mandom_file,
 )
-from compiler_sandbox import compile_c_algo, get_compiler_info
+import analysis_worker
+from compiler_sandbox import get_compiler_info
 from demo_generator import (
     SAMPLE_METADATA,
     SAMPLES_DIR,
     ensure_all_samples,
     get_sample_code,
 )
-from sim_engine import build_provenance_info, check_replay_consistency, simulate_counterfactual, sweep_parameters
+from sim_engine import build_provenance_info, missing_inputs
 from serial_receiver import CAPTURES_DIR, HAS_PYSERIAL, SerialCaptureManager, list_serial_ports
 
 WEB_DIR = STUDIO_DIR / "web"
@@ -739,6 +739,8 @@ class MandomHandler(BaseHTTPRequestHandler):
             if path == "/api/samples":
                 items = []
                 for sid, m in SAMPLE_METADATA.items():
+                    if not (SAMPLES_DIR / m["filename"]).exists():
+                        continue
                     items.append({
                         "id": sid,
                         "title": m["title"],
@@ -787,6 +789,10 @@ class MandomHandler(BaseHTTPRequestHandler):
 
         try:
             body = self._read_json()
+
+            if path == "/api/cancel":
+                self._send_json(200, dict(ok=True, cancelled=analysis_worker.cancel(str(body.get("job_id", "")))))
+                return
 
             if path == "/api/upload":
                 filename = str(body.get("filename", "custom.mandom"))
@@ -843,93 +849,27 @@ class MandomHandler(BaseHTTPRequestHandler):
                     self._send_json(422, {"ok": False, "error": reason + "，仅可查看原始波形"})
                     return
 
-            if path == "/api/simulate":
-                source_code = str(body.get("code") or default_code)
+                source = str(body.get("code") or default_code)
                 params = body.get("params") or meta["buggy_params"]
-                fork_index = int(body.get("fork_index", meta["recommended_fork"]))
-                use_checkpoint = bool(body.get("use_checkpoint", True))
-                initial_checkpoint = body.get("initial_checkpoint")
-                initial_plant_state = body.get("initial_plant_state")
-                scope = str(body.get("scope", "select_in_log"))
-
-                prov = _make_provenance(sid, hdr, frms, meta, default_code, source_code, params)
-                algo = compile_c_algo(source_code)
-                result = simulate_counterfactual(
-                    frames=frms,
-                    sample_rate_hz=hdr.sample_rate_hz,
-                    robot_type=hdr.robot_type,
-                    algo=algo,
-                    params=params,
-                    fork_index=fork_index,
-                    mode=mode,
-                    checkpoints=hdr.checkpoints,
-                    initial_checkpoint=initial_checkpoint,
-                    use_checkpoint=use_checkpoint,
-                    scope=scope,
-                    initial_plant_state=initial_plant_state,
-                    provenance=prov,
-                )
-                self._send_json(200, {"ok": True, "result": result})
-                return
-
-            if path == "/api/verify_replay":
-                source_code = str(body.get("code") or default_code)
-                params = body.get("params") or meta["buggy_params"]
-                start_index = int(body.get("start_index", 0))
-                end_index_raw = body.get("end_index")
-                end_index = int(end_index_raw) if end_index_raw is not None else None
-                use_checkpoint = bool(body.get("use_checkpoint", True))
-                initial_checkpoint = body.get("initial_checkpoint")
-                scope = str(body.get("scope", "select_in_log"))
-
-                prov = _make_provenance(sid, hdr, frms, meta, default_code, source_code, params)
-                algo = compile_c_algo(source_code)
-                report = check_replay_consistency(
-                    frames=frms,
-                    sample_rate_hz=hdr.sample_rate_hz,
-                    robot_type=hdr.robot_type,
-                    algo=algo,
-                    params=params,
-                    start_index=start_index,
-                    end_index=end_index,
-                    checkpoints=hdr.checkpoints,
-                    initial_checkpoint=initial_checkpoint,
-                    use_checkpoint=use_checkpoint,
-                    scope=scope,
-                    provenance=prov,
-                )
-                self._send_json(200, {"ok": True, "report": report})
-                return
-
-            if path == "/api/sweep":
-                source_code = str(body.get("code") or default_code)
-                params = body.get("params") or meta["buggy_params"]
-                fork_index = int(body.get("fork_index", meta["recommended_fork"]))
-                use_checkpoint = bool(body.get("use_checkpoint", True))
-                initial_checkpoint = body.get("initial_checkpoint")
-                scope = str(body.get("scope", "select_in_log"))
-                ranges = meta["sweep_ranges"]
-                kp_vals = body.get("kp_values") or ranges["kp"]
-                kd_vals = body.get("kd_values") or ranges["kd"]
-
-                algo = compile_c_algo(source_code)
-                ranking = sweep_parameters(
-                    frames=frms,
-                    sample_rate_hz=hdr.sample_rate_hz,
-                    robot_type=hdr.robot_type,
-                    algo=algo,
-                    base_params=params,
-                    mode=mode,
-                    initial_plant_state=body.get("initial_plant_state"),
-                    fork_index=fork_index,
-                    kp_values=[float(x) for x in kp_vals],
-                    kd_values=[float(x) for x in kd_vals],
-                    checkpoints=hdr.checkpoints,
-                    initial_checkpoint=initial_checkpoint,
-                    use_checkpoint=use_checkpoint,
-                    scope=scope,
-                )
-                self._send_json(200, {"ok": True, "ranking": ranking, "mode": mode})
+                options = dict(frames=frms, sample_rate_hz=hdr.sample_rate_hz, robot_type=hdr.robot_type,
+                               checkpoints=hdr.checkpoints, initial_checkpoint=body.get("initial_checkpoint"),
+                               use_checkpoint=bool(body.get("use_checkpoint", True)),
+                               scope=str(body.get("scope", "select_in_log")))
+                if path != "/api/verify_replay":
+                    options.update(mode=mode, initial_plant_state=body.get("initial_plant_state"),
+                                   fork_index=int(body.get("fork_index", meta["recommended_fork"])))
+                if path == "/api/sweep":
+                    ranges = meta["sweep_ranges"]
+                    options.update(base_params=params,
+                                   kp_values=list(map(float, body.get("kp_values") or ranges["kp"])),
+                                   kd_values=list(map(float, body.get("kd_values") or ranges["kd"])))
+                else:
+                    options.update(params=params, provenance=_make_provenance(
+                        sid, hdr, frms, meta, default_code, source, params))
+                if path == "/api/verify_replay":
+                    options.update(start_index=int(body.get("start_index", 0)), end_index=body.get("end_index"))
+                response = analysis_worker.run_job(str(body.get("job_id") or ""), path[5:], source, options)
+                self._send_json(200, response)
                 return
 
             if path == "/api/snippet_v2":
@@ -956,7 +896,8 @@ class MandomHandler(BaseHTTPRequestHandler):
 
 def create_server(host: str = "127.0.0.1", port: int = DEFAULT_PORT) -> ThreadingHTTPServer:
     global ACTIVE_PORT
-    ensure_all_samples()
+    if get_compiler_info()["available"]:
+        ensure_all_samples()
     srv = ThreadingHTTPServer((host, port), MandomHandler)
     ACTIVE_PORT = srv.server_address[1]
     return srv
