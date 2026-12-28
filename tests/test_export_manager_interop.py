@@ -108,6 +108,10 @@ class _ScriptedSerial:
             self.tx_bytes.extend(data)
         return len(data)
 
+    def wait_for_reply(self) -> None:
+        # 真实接收线程完成一轮处理后才推进模拟时钟。故障注入仍由调用方丢弃指定回包。
+        assert _wait_until(lambda: len(self.all_tx_copy()) >= 18), "接收线程未回传完整控制帧"
+
     def pop_tx_packets(self) -> List[bytes]:
         with self._lock:
             out: List[bytes] = []
@@ -437,6 +441,14 @@ def test_real_c_exporter_and_python_manager_interop() -> None:
         with tempfile.TemporaryDirectory() as cap_dir:
             ser = _ScriptedSerial()
             mgr = SerialCaptureManager(captures_dir=Path(cap_dir), serial_factory=lambda p, b: ser)
+            # 模拟 Windows 忙碌时 fsync 超过旧测试中的固定等待时间。
+            save = mgr._save_mandom
+
+            def slow_save(*args, **kwargs):
+                time.sleep(0.1)
+                return save(*args, **kwargs)
+
+            mgr._save_mandom = slow_save
             mgr.start("COM_C_LOST_ACK", 921600, auto_save=True)
 
             node = lib.Harness_Create(15.0, 20, 4)
@@ -459,7 +471,7 @@ def test_real_c_exporter_and_python_manager_interop() -> None:
                     # 切成碎片推入串口以同时覆盖拆包
                     ser.push_rx(raw_pkt[:9])
                     ser.push_rx(raw_pkt[9:])
-                    time.sleep(0.03)
+                    ser.wait_for_reply()
                 for reply in ser.pop_tx_packets():
                     _, mt, _, _, rseq, _, _, _ = PKT_HDR_STRUCT.unpack_from(reply, 0)
                     if mt == MSG_ACK and rseq == 0xFFFF and not dropped_first_final_ack:
@@ -498,7 +510,7 @@ def test_real_c_exporter_and_python_manager_interop() -> None:
                 lib.Harness_PollAndPopTx(node, now_ms, pkt_buf, ctypes.byref(out_len))
                 if out_len.value > 0:
                     ser1.push_rx(bytes(pkt_buf[:out_len.value]))
-                    time.sleep(0.025)
+                    ser1.wait_for_reply()
                 for reply in ser1.pop_tx_packets():
                     feed_ctrl(node, reply, now_ms + 1)
                 now_ms += 10
@@ -516,7 +528,7 @@ def test_real_c_exporter_and_python_manager_interop() -> None:
                 lib.Harness_PollAndPopTx(node, now_ms, pkt_buf, ctypes.byref(out_len))
                 if out_len.value > 0:
                     ser2.push_rx(bytes(pkt_buf[:out_len.value]))
-                    time.sleep(0.025)
+                    ser2.wait_for_reply()
                 for reply in ser2.pop_tx_packets():
                     feed_ctrl(node, reply, now_ms + 1)
                     if lib.Harness_GetCurSeq(node) == 0:
@@ -554,7 +566,7 @@ def test_real_c_exporter_and_python_manager_interop() -> None:
                     raw_a = bytes(pkt_buf[:out_len.value])
                     a_last_payload = raw_a[16:-2]
                     ser.push_rx(raw_a)
-                    time.sleep(0.02)
+                    ser.wait_for_reply()
                 for reply in ser.pop_tx_packets():
                     feed_ctrl(node_a, reply, now_ms + 1)
                 now_ms += 10
@@ -643,7 +655,9 @@ def test_real_c_exporter_and_python_manager_interop() -> None:
                 lib.Harness_PollAndPopTx(node, now_ms, pkt_buf, ctypes.byref(out_len))
                 if out_len.value > 0:
                     ser.push_rx(bytes(pkt_buf[:out_len.value]))
-                    time.sleep(0.03)
+                    assert _wait_until(lambda: len(ser.all_tx_copy()) >= 18 or (
+                        not saw_ack_fail_state and "final_ack_send_failed" in mgr.get_status()["events"]
+                    )), "未收到控制帧或预期的短写错误"
                 st_mid = mgr.get_status()
                 if "final_ack_send_failed" in st_mid["events"] and not saw_ack_fail_state:
                     saw_ack_fail_state = True
