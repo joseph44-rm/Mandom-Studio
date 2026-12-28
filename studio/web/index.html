@@ -13,8 +13,8 @@
   <div id="drop-overlay" class="drop-overlay hidden">
     <div class="drop-card">
       <div class="drop-icon">⏪</div>
-      <h2>松开即可打开日志 / 工程 黑匣子文件</h2>
-      <p>自动执行 CRC16 校验并跳转至时空调试台</p>
+      <h2>松开打开日志或工程</h2>
+      <p>支持 .mandom、数值 CSV / TSV 和 .mandomproj</p>
     </div>
   </div>
 
@@ -74,8 +74,8 @@
           </label>
 
           <label class="btn btn-secondary file-btn">
-            导入 .mandom
-            <input id="file-input" type="file" accept=".mandom,.bin,.mandomproj" hidden />
+            打开日志 / 工程
+            <input id="file-input" type="file" accept=".mandom,.bin,.csv,.tsv,.mandomproj" hidden />
           </label>
 
           <button id="project-edit" class="btn btn-secondary">绑定工程</button>
@@ -105,8 +105,8 @@
                   ⏪ 立即进入时空调试台
                 </button>
                 <label class="btn btn-secondary hero-cta-sec">
-                  导入真机 .mandom 文件
-                  <input type="file" accept=".mandom,.bin,.mandomproj" hidden id="home-file-input" />
+                  导入 CSV / VOFA+ / 工程
+                  <input type="file" accept=".mandom,.bin,.csv,.tsv,.mandomproj" hidden id="home-file-input" />
                 </label>
                 <button class="btn btn-secondary hero-cta-sec" id="btn-go-connect">
                   生成 STM32 接入代码
@@ -682,6 +682,20 @@
     </div>
   </div>
 
+  <dialog id="csv-dialog" class="work-dialog">
+    <form method="dialog">
+      <header><strong>导入 CSV / VOFA+ 数据</strong><button class="btn btn-secondary" value="cancel" formnovalidate>取消</button></header>
+      <p>支持逗号、制表符或分号分隔的数值表。请选择数值时间列，或按固定频率生成时间。</p>
+      <pre id="csv-preview" class="code-pre" style="max-height:95px;overflow:auto"></pre>
+      <label><input id="csv-head" type="checkbox"> 首行为通道名称</label>
+      <div class="work-grid">
+        <label>时间列<select id="csv-time" class="ctrl-input"></select></label>
+        <label id="csv-unit-wrap">时间单位<select id="csv-unit" required class="ctrl-input"><option value="">请确认单位</option><option value="s">秒</option><option value="ms">毫秒</option><option value="us">微秒</option></select></label>
+        <label id="csv-hz-wrap">记录频率 Hz<input class="ctrl-input" id="csv-hz" type="number" required min="1" max="1000000"></label>
+      </div>
+      <footer><span>没有时间列时无法判断漏拍</span><button class="btn btn-run-gold" value="ok">查看波形</button></footer>
+    </form>
+  </dialog>
   <dialog id="project-dialog" class="work-dialog">
     <header><strong>工程基线</strong><button class="btn btn-secondary" id="project-close">关闭</button></header>
     <p>核对记录时使用的控制算法和参数。工程文件包含原始日志、基线和视图，自检通过后才能试算新参数。</p>

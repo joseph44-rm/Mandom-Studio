@@ -352,7 +352,7 @@
 
     $("sample-select").value = state.samples.some((s) => s.id === data.sample_id) ? data.sample_id : "";
     $("scene-title").textContent = data.meta.title;
-    const fmtTag = data.header.is_v2 ? `V2.0 · ${data.header.channels.length}通道 · ${data.header.frame_size}B/帧` : data.header.robot_type_name.split("（")[0];
+    const fmtTag = data.meta.is_csv ? `CSV · ${data.header.sample_rate_hz} Hz` : data.header.is_v2 ? `V2.0 · ${data.header.channels.length}通道 · ${data.header.frame_size}B/帧` : data.header.robot_type_name.split("（")[0];
     $("robot-badge").textContent = fmtTag;
     $("scene-bug").textContent = data.meta.bug_summary;
 
@@ -824,6 +824,39 @@
     renderAll();
   }
 
+  async function csvSettings(b64, version) {
+    const info = await fetch("/api/csv/preview", {method:"POST", headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({content_b64:b64})}).then(r => r.json());
+    if (version !== datasetVersion) return;
+    if (!info.ok) throw Error(info.error);
+    const dialog = $("csv-dialog"), time = $("csv-time"), head = $("csv-head");
+    const hz = $("csv-hz"), unit = $("csv-unit");
+    $("csv-preview").textContent = [info.first, info.example].map(row => row.join("    ")).join("\n");
+    head.checked = info.header;
+    head.onchange = () => {
+      const old = time.value;
+      time.replaceChildren(new Option("无时间列 · 固定频率", ""));
+      info.first.forEach((v,i) => time.add(new Option(head.checked ? v : "CH" + (i+1), i)));
+      time.value = old;
+    };
+    time.onchange = () => {
+      hz.disabled = time.value !== "";
+      unit.disabled = !hz.disabled;
+      $("csv-hz-wrap").hidden = hz.disabled;
+      $("csv-unit-wrap").hidden = unit.disabled;
+    };
+    head.onchange();
+    time.value = info.time ?? "";
+    unit.value = info.unit;
+    hz.value = "";
+    time.onchange();
+    dialog.returnValue = "";
+    dialog.showModal();
+    await new Promise(done => dialog.addEventListener("close", done, {once:true}));
+    if (dialog.returnValue !== "ok") return;
+    return {time:time.value === "" ? null : Number(time.value), unit:unit.value, hz:Number(hz.value), header:head.checked};
+  }
+
   async function handleUploadFile(file) {
     const version = ++datasetVersion;
     invalidateAnalysis();
@@ -835,12 +868,18 @@
     const buf = await file.arrayBuffer();
     const bytes = new Uint8Array(buf);
     let binary = "";
-    for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
+    for (let i = 0; i < bytes.length; i += 32768) binary += String.fromCharCode(...bytes.subarray(i,i+32768));
     const b64 = btoa(binary);
+    let csv_options;
+    if (/\.(csv|tsv)$/i.test(file.name)) {
+      try { csv_options = await csvSettings(b64, version); }
+      catch (err) { alert("读取表格失败 " + err.message); return; }
+      if (!csv_options || version !== datasetVersion) return;
+    }
     const res = await fetch("/api/upload", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ filename: file.name, content_b64: b64 }),
+      body: JSON.stringify({ filename: file.name, content_b64: b64, csv_options }),
     });
     const data = await res.json();
     if (version !== datasetVersion) return;
@@ -1148,7 +1187,8 @@
     const cy = h * 0.54;
 
     // 若已导入自定义简化 3D 模型（.stl / .obj），使用零依赖全息叠影渲染
-    if (hasCustomModel() && window.MandomModel3D) {
+    if (hasCustomModel() && window.MandomModel3D &&
+        (state.customModel.config.channel.startsWith("ch:") || f[state.customModel.config.channel] != null)) {
       const { realVal, simVal, targetVal, hasTarget, label } = readModelChannelValues(f, idx);
       window.MandomModel3D.renderCustomScene(ctx, w, h, {
         baseMesh: state.customModel.baseMesh,
@@ -1164,7 +1204,7 @@
       const bInfo = state.customModel.baseMesh;
       const unitStr = state.customModel.config.unit;
       const hud = [];
-      if (mInfo) hud.push(`<span>${label}: ${Number(realVal).toFixed(2)} ${unitStr}</span>`);
+      if (mInfo) hud.push(`<span>${escaped(label)}: ${Number(realVal).toFixed(2)} ${unitStr}</span>`);
       if (simVal !== null && mInfo) hud.push(`<span class="t-green">预测: ${Number(simVal).toFixed(2)} ${unitStr}</span>`);
       const totalTris = (mInfo ? mInfo.triCount : 0) + (bInfo ? bInfo.triCount : 0);
       hud.push(`<span>自定义模型 · ${totalTris} 面</span>`);
@@ -2030,7 +2070,7 @@
       const meta = state.header && state.header.channels && state.header.channels[ci];
       let simVal = null;
       if (sim && meta && meta.role === 2) simVal = sim.measure[idx];
-      return { realVal: val, simVal, targetVal: f.target || 0, hasTarget: true, label: meta ? meta.name : chKey };
+      return { realVal: val, simVal, targetVal: f.target || 0, hasTarget: f.target != null, label: meta ? meta.name : chKey };
     }
     if (chKey === "target") {
       return { realVal: f.target || 0, simVal: null, targetVal: f.target || 0, hasTarget: false, label: "target" };

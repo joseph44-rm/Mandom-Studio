@@ -31,6 +31,7 @@ from blackbox_codec import (
 )
 import analysis_worker
 import projects
+import csv_log
 from compiler_sandbox import get_compiler_info
 from demo_generator import (
     SAMPLE_METADATA,
@@ -50,14 +51,15 @@ UPLOAD_CACHE: Dict[str, Tuple[MandomHeader, List[MandomFrame], Dict[str, Any]]] 
 CAPTURE_MANAGER = SerialCaptureManager(captures_dir=CAPTURES_DIR)
 
 
-def _build_upload_payload(filename: str, raw: bytes, project=None) -> Dict[str, Any]:
+def _build_upload_payload(filename: str, raw: bytes, project=None, csv_options=None) -> Dict[str, Any]:
     """解析 .mandom 并按内容 SHA256 指纹匹配基线（供 /api/upload 与 /api/capture/open 共用）。"""
-    hdr, frms = decode_mandom(raw)
+    is_csv = csv_options is not None
+    hdr, frms = csv_log.decode(raw, filename, csv_options) if is_csv else decode_mandom(raw)
     uid = f"upload_{uuid.uuid4().hex[:8]}"
     rec_fork = max(0, min(len(frms) - 2, hdr.trigger_index - int(hdr.sample_rate_hz * 0.5))) if hdr.trigger_reason else 0
     raw_sha = hashlib.sha256(raw).hexdigest()
     matched_sid = None
-    for k_sid, k_meta in SAMPLE_METADATA.items():
+    for k_sid, k_meta in (() if is_csv else SAMPLE_METADATA.items()):
         kp = SAMPLES_DIR / k_meta["filename"]
         if kp.exists() and hashlib.sha256(kp.read_bytes()).hexdigest() == raw_sha:
             matched_sid = k_sid
@@ -98,8 +100,15 @@ def _build_upload_payload(filename: str, raw: bytes, project=None) -> Dict[str, 
         "sweep_ranges": base_meta["sweep_ranges"],
     }
     source = dict(filename=filename, content_b64=base64.b64encode(raw).decode(), sha256=raw_sha)
+    if is_csv:
+        source["csv_options"] = csv_options
+        meta.update(is_csv=True, subtitle=f"CSV · {len(frms)} 帧 · {hdr.sample_rate_hz} Hz",
+                    binding_warning="原始表格已打开。选择「绑定工程」确认通道和控制代码。",
+                    bug_summary="周期按时间列的中位间隔估算。" if csv_options.get("time") is not None
+                                else "时间由固定采样率生成，无法识别漏拍。")
     if project is not None:
         projects.configure(hdr, frms, project, meta)
+        meta["project_hash"] = projects.signature([raw_sha, csv_options, project])
     UPLOAD_CACHE[uid] = (hdr, frms, meta)
     events = extract_events(frms, hdr.trigger_index if hdr.trigger_reason else -1)
     return {
@@ -814,16 +823,22 @@ class MandomHandler(BaseHTTPRequestHandler):
                 raw = base64.b64decode(source["content_b64"], validate=True)
                 if hashlib.sha256(raw).hexdigest() != source["sha256"]:
                     raise ValueError("工程内的日志与原始指纹不一致")
-                if body.get("project_hash") is not None and projects.signature(config) != body["project_hash"]:
+                options = source.get("csv_options")
+                if body.get("project_hash") is not None and projects.signature([source["sha256"], options, config]) != body["project_hash"]:
                     raise ValueError("工程配置已变化，请重新核对代码、参数和通道")
-                self._send_json(200, _build_upload_payload(source["filename"], raw, config))
+                self._send_json(200, _build_upload_payload(source["filename"], raw, config, options))
+                return
+
+            if path == "/api/csv/preview":
+                raw = base64.b64decode(body["content_b64"], validate=True)
+                self._send_json(200, dict(ok=True, **csv_log.preview(raw)))
                 return
 
             if path == "/api/upload":
                 filename = str(body.get("filename", "custom.mandom"))
                 b64 = str(body.get("content_b64", ""))
                 raw = base64.b64decode(b64)
-                self._send_json(200, _build_upload_payload(filename, raw))
+                self._send_json(200, _build_upload_payload(filename, raw, csv_options=body.get("csv_options")))
                 return
 
             if path == "/api/capture/start":

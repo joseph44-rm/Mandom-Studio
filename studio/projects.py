@@ -71,4 +71,4 @@ def configure(header, frames, config, meta):
                 bug_summary="用户工程 · 请先自检。数值一致仅对该日志有效，不能证明固件版本。",
                 fix_summary="扫描以工程基线 Kp、Kd 为中心，各取三个候选。", algo_file="project.c",
                 buggy_params=params, fixed_params=None, param_schema=schema, sweep_ranges=ranges,
-                project=config, project_hash=signature(config), matched_sample_id=None)
+                project=config, matched_sample_id=None)
