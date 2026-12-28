@@ -46,7 +46,9 @@
 | **Checkpoint 与回放自检** | 定义 128B `MandomCheckpoint_t`（明确 `pre_step` 控制步执行前语义）及可选 `MCKP` 尾部扩展块；统一自检、影子回放、闭环推演与参数扫描的状态恢复逻辑，支持区分“完整日志内选起点”与“日志文件被截断”。 |
 | **分层流水线记录规范** | 规范区分：控制器实际输入 → 原始未限幅输出 (`aux[1]`) → 限幅输出 (`aux[2]`) → 功率限制输出 (`cmd_out`) → 安全保护输出 (`aux[3]`) → 执行器实际指令 (`aux[4]`) → 反馈与使能状态，确保算法复现与保护逻辑可独立验证。 |
 | **MXPT 可靠非阻塞导出** | 适配 STM32 USB CDC / UART DMA 异步传输：分包序号 + 每包 CRC16 + 重试退避 + `BUSY` 超时 + DMA `tx_hw_pending` 释放保护 + PC 端 `StreamDeframer` 拆粘包；**仅当收到整包 CRC 确认 `ACK(0xFFFF)` 后才允许清空黑匣子**。 |
-| **独立桌面工作台 + 热编译** | Python 3.10+ 纯标准库后端 + 原生离线 Web UI（零 `pip install`）；专属端口 `19660`（自动避开 `8765` 等仿真端口）+ 无地址栏独立应用窗口；支持 SHA256 内容指纹绑定日志与内置 GCC 热编译沙盒。 |
+| **独立收黑匣子界面 & CLI** | 左侧栏独立 **【收黑匣子】** 入口（`pyserial` 可选依赖），支持枚举 COM 口、实时收包进度条/重传日志、自动落盘至 `samples/captures/` 并**自动跳转【调试台】打开**；同步提供命令行模式 `serial_receiver.py`。 |
+| **零依赖 3D 机械模型叠影** | 纯 JS 解析二进制/ASCII **`.stl`** 与 **`.obj`**（零外部库、`IndexedDB` 本地保存），支持**底座 + 运动件**双槽位绑定 V1/V2 通道，直观叠加“**红色真实历史 vs 绿色平行宇宙幽灵车**”；高面数自动抽样/切线框（仅作可视化回放，不参与物理仿真）。 |
+| **独立桌面工作台 + 热编译** | Python 3.10+ 纯标准库后端 + 原生离线 Web UI（核心功能零 `pip install`）；专属端口 `19660`（自动避开 `8765` 等仿真端口）+ 无地址栏独立应用窗口；支持 SHA256 内容指纹绑定日志与内置 GCC 热编译沙盒。 |
 | **防误导评价与辨识隔离** | 系统辨识严格限制在分叉点之前（杜绝未来数据泄漏）；按分析区间隔离时间断层与 `uint32` 时间戳回绕检测；V2 未记录的 P/I/D 分量标记为未记录，不误作 `0` 参与误差评价；拦截全零增益等投机调参结论。 |
 
 ---
@@ -88,14 +90,15 @@ Mandom-Studio 的设计深受 **Betaflight Blackbox**、**PlotJuggler**、**Foxg
 
 ---
 
-## 独立桌面工作台：5 大视图
+## 独立桌面工作台：6 大视图
 
-应用采用左侧导航栏的独立桌面壳架构（专属端口 `19660`），内置 5 个专注视图：
+应用采用左侧导航栏的独立桌面壳架构（专属端口 `19660`），内置 6 个专注视图：
 
 | 视图 | 用途说明 |
 | :--- | :--- |
 | **启动台** | 专属工程首页：浏览并一键打开内置 RM / Robocon 实战案例，或直接拖入任意 `.mandom` 文件 |
-| **调试台** | 3D 车体姿态简模 + 多通道对比示波器 + 剪辑式时间轴 + C 代码热编译编辑器 + 一致性自检 / 影子重演 / 闭环推演 / 批量调参 |
+| **调试台** | 3D 车体简模（支持导入简化 `.stl`/`.obj` 机械模型红绿叠影）+ 多通道对比示波器 + 剪辑式时间轴 + C 代码热编译编辑器 + 一致性自检 / 影子重演 / 闭环推演 / 批量调参 |
+| **收黑匣子** | 直连 USB CDC / 串口监听 `MXPT` 可靠分包流：实时进度、CRC 重传日志、自动落盘 `samples/captures/` 并一键/自动跳转【调试台】打开 |
 | **接真车** | V1.0 与 V2.0 自定义通道 STM32 C99 接入代码生成器（按字节安全处理中文通道名、支持 `MANDOM_ENABLE=0` 零静态内存） |
 | **协议表** | `.mandom` V1.0 / V2.0 / `MCKP` 扩展块二进制字段、故障位与控制流水线槽位速查 |
 | **设置** | 本地 C 编译器检测、端口状态与应用运行说明 |
@@ -122,8 +125,9 @@ Mandom-Studio 的设计深受 **Betaflight Blackbox**、**PlotJuggler**、**Foxg
 ### 1. PC 端工作台启动
 
 **环境要求**：
-* **Python 3.10+**（仅依赖标准库，**无需 `pip install`**）
+* **Python 3.10+**（核心功能仅依赖标准库，**无需 `pip install`**）
 * **C 编译器（可选，强烈推荐）**：`gcc` 或 `clang`（如 CLion 自带 MinGW GCC、MSYS2、Linux GCC）；无编译器时仍可打开和查看 `.mandom` 波形。
+* **`pyserial`（可选）**：仅在需要直连真实 USB CDC / 串口收包时安装（`pip install pyserial`）。
 
 **启动方式**：
 * **Windows 一键启动**：直接双击根目录的 [`启动工作台.bat`](启动工作台.bat)（自动以 Edge/Chrome 无地址栏独立应用窗口启动，端口 `19660`）。
@@ -134,6 +138,11 @@ Mandom-Studio 的设计深受 **Betaflight Blackbox**、**PlotJuggler**、**Foxg
   python studio/server.py
   ```
   常用参数：`--browser-tab`（改用普通浏览器标签页打开）、`--no-browser`（仅启动本地服务）、或直接传入端口号（如 `python studio/server.py 19668`）。
+* **命令行串口收包（可选）**：
+  ```bash
+  python studio/serial_receiver.py --list
+  python studio/serial_receiver.py --port COM5 --baud 921600
+  ```
 
 ### 2. 车端极简接入示例
 
@@ -199,16 +208,18 @@ Mandom-Studio/
 │   ├── server.py                      # 本地 HTTP API、代码生成器与独立窗口启动器
 │   ├── blackbox_codec.py              # .mandom V1/V2/MCKP 编解码器（与 C SDK 字节级一致）
 │   ├── reliable_rx.py                 # PC 端 MXPT 接收重组器与 StreamDeframer 拆粘包解析
+│   ├── serial_receiver.py             # 后台串口/USB 可靠收包管理器与独立 CLI 工具（pyserial 可选）
 │   ├── compiler_sandbox.py            # GCC/Clang 自动热编译与加载执行器
 │   ├── sim_engine.py                  # Checkpoint 恢复、一致性自检、辨识与平行宇宙推演引擎
 │   ├── demo_generator.py              # 4 份闭环自洽典型案例样本生成器
-│   └── web/                           # 原生离线中文 UI（index.html / style.css / app.js / icon.svg / manifest）
-├── samples/                           # 4 份内置 .mandom 样本
+│   └── web/                           # 原生离线中文 UI（index.html / style.css / app.js / model3d.js / icon.svg / manifest）
+├── samples/                           # 4 份内置 .mandom 样本（收包文件默认存至 samples/captures/）
 └── tests/                             # C99 实编译 + Python 全链路回归测试套件
     ├── test_c_sdk.c                   # V1.0 SDK 边界、原子触发、回绕与 MANDOM_ENABLE=0 测试
     ├── test_schema_sdk.c              # V2.0 自定义通道 SDK 编译与导出测试
     ├── test_reliable_export.c         # MXPT 导出状态机 BUSY 超时、DMA 保护与重试测试
     ├── test_reliable_export_e2e.py    # PC 重启防丢、末包 ACK 隔离、拆粘包端到端测试
+    ├── test_capture_ui.py             # 【收黑匣子】视图、串口管理器（807 包重传）与 API 安全测试
     ├── test_checkpoint_consistency.py # 50 个连续起点自检、截断提示、250Hz 降采样与 4 案例一致性
     ├── test_audit_fixes.py            # 一轮审计回归（零静态内存、扫参一致、断层/回绕、防零增益误判）
     ├── test_round2_audit.py           # 二轮审计回归（中文 UTF-8 截断、生成 C 环绕、SHA256 绑定、防未来泄漏）
@@ -243,7 +254,8 @@ Mandom-Studio/
 ### ✅ 已通过本机软件测试与 GCC 15.2 实编译验证
 - [x] **V1.0 / V2.0 C99 SDK**：通过 `-std=c99 -O2 -Wall -Wextra -Werror` 严格编译；`MANDOM_ENABLE=0` 生成代码静态 `.bss` / `.data` 为 **0 字节**；
 - [x] **原子触发与边界保护**：首帧触发、零补录精确下标（`4` 不偏移）、环形回绕、多故障并发位保留、首次原因锁定；
-- [x] **可靠非阻塞分包导出（MXPT）**：`BUSY` 超时、DMA `tx_hw_pending` 释放保护、拒收普通末包 ACK、PC 重启 `NACK(0)` 重传、`StreamDeframer` 拆粘包、幂等 `ACK(0xFFFF)` 确认后 Reset；
+- [x] **可靠非阻塞分包导出（MXPT）与收黑匣子界面**：`BUSY` 超时、DMA `tx_hw_pending` 释放保护、拒收普通末包 ACK、PC 重启 `NACK(0)` 重传、`StreamDeframer` 拆粘包、幂等 `ACK(0xFFFF)` 确认后 Reset；独立 **【收黑匣子】** 页面与 CLI 接收工具通过 807 包模拟串口（含损坏重传、自动落盘、路径穿越拦截）实测；
+- [x] **零依赖 3D 机械模型叠影**：纯 JS 解析 `.stl`/`.obj`（底座 + 运动件双槽位、V1/V2 通道绑定、旋转缩放、高面数抽样与 `IndexedDB` 持久化），已在浏览器导入真实 `.obj` + `.stl` 完成红绿平行宇宙叠影验证（仅可视化回放，不做物理仿真）；
 - [x] **Checkpoint 与一致性自检**：`2.000s~2.049s` 连续 50 个回放起点 **50/50** 全部通过；4 个内置案例均通过原始算法一致性验证；
 - [x] **二轮审计防误导修复**：消除 `identify_plant()` 分叉点后未来数据泄漏、按分析区间隔离时间断层与 `uint32` 回绕检测、中文 UTF-8 1/5/32 通道代码生成实编译、SHA256 改名不变指纹绑定、V2 未记录 P/I/D 不误作 `0` 参与评价、DM4310 `Kp -10%` 越界拦截与全零增益防误判。
 
@@ -260,6 +272,7 @@ Mandom-Studio/
 ```bash
 # 运行全部 Python 自动化与端到端回归测试（需已安装 gcc 与 Python 3.10+）
 python tests/test_studio_e2e.py
+python tests/test_capture_ui.py
 python tests/test_checkpoint_consistency.py
 python tests/test_reliable_export_e2e.py
 python tests/test_audit_fixes.py
