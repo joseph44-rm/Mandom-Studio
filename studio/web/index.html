@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta name="theme-color" content="#0d1119" />
+  <meta name="theme-color" content="#141416" />
   <title>Mandom-Studio | 独立时空调试应用</title>
   <link rel="icon" type="image/svg+xml" href="/static/icon.svg" />
   <link rel="manifest" href="/manifest.webmanifest" />
@@ -12,7 +12,7 @@
 <body>
   <div id="drop-overlay" class="drop-overlay hidden">
     <div class="drop-card">
-      <div class="drop-icon">⏪</div>
+      <div class="drop-icon">DROP FILE</div>
       <h2>松开打开日志或工程</h2>
       <p>支持 .mandom、数值 CSV / TSV 和 .mandomproj</p>
     </div>
@@ -27,30 +27,30 @@
 
       <div class="rail-nav">
         <button class="rail-btn active" data-page="home" title="启动台">
-          <span class="rail-ico">⌂</span>
+          <span class="rail-ico"><svg viewBox="0 0 24 24"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V20h14V9.5"/></svg></span>
           <span>启动台</span>
         </button>
         <button class="rail-btn" data-page="studio" title="时空调试台">
-          <span class="rail-ico">⏪</span>
+          <span class="rail-ico"><svg viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/></svg></span>
           <span>调试台</span>
         </button>
         <button class="rail-btn" data-page="capture" title="收黑匣子（USB / 串口可靠收包）">
-          <span class="rail-ico">⤓</span>
+          <span class="rail-ico"><svg viewBox="0 0 24 24"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg></span>
           <span>收黑匣子</span>
         </button>
         <button class="rail-btn" data-page="connect" title="STM32 真机接入">
-          <span class="rail-ico">⌁</span>
+          <span class="rail-ico"><svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/></svg></span>
           <span>接真车</span>
         </button>
         <button class="rail-btn" data-page="protocol" title="RM 协议速查">
-          <span class="rail-ico">☰</span>
+          <span class="rail-ico"><svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10"/></svg></span>
           <span>协议表</span>
         </button>
       </div>
 
       <div class="rail-bottom">
         <button class="rail-btn" data-page="settings" title="应用设置">
-          <span class="rail-ico">⚙</span>
+          <span class="rail-ico"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.09a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.09a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></span>
           <span>设置</span>
         </button>
       </div>
@@ -102,7 +102,7 @@
               </p>
               <div class="hero-actions">
                 <button class="btn btn-run-gold hero-cta" id="btn-enter-studio">
-                  ⏪ 立即进入时空调试台
+                  进入调试台
                 </button>
                 <label class="btn btn-secondary hero-cta-sec">
                   导入 CSV / VOFA+ / 工程
@@ -238,7 +238,7 @@
                     <option value="1">1.0x</option>
                   </select>
                   <button id="btn-set-fork" class="btn btn-gold-outline" title="将当前播放头设为平行宇宙分叉点">
-                    ◆ 设为分叉点
+                    设为分叉点
                   </button>
                 </div>
                 <div id="telemetry-bar" class="telemetry-bar"></div>
@@ -269,7 +269,7 @@
                 </label>
                 <label class="mode-radio" title="分叉后严格不读取实测反馈与反算残差（d_k=0），仅推进分叉前辨识的低阶模型">
                   <input type="radio" name="sim-mode" value="independent_rollout" />
-                  <span>独立闭环预测<br /><small>零未来实测/零残差</small></span>
+                  <span>独立闭环预测<br /><small>无未来反馈</small></span>
                 </label>
                 <label class="mode-radio" title="固定历史传感器输入重跑新控制器，零物理模型误差对比输出变化">
                   <input type="radio" name="sim-mode" value="shadow" />
@@ -278,7 +278,7 @@
               </div>
 
               <button id="btn-run-sim" class="btn btn-run-gold">
-                ⏪ 开始时间倒流推演（Mandom）
+                运行推演
               </button>
 
               <button id="cancel-analysis" class="btn btn-secondary hidden">取消当前计算</button>
@@ -292,7 +292,7 @@
                   <option value="truncated_log">模拟截断日志</option>
                 </select>
                 <button id="btn-verify-replay" class="btn btn-xs btn-secondary" title="在修改代码前，用原始算法回放验证能否重现原始控制输出">
-                  🔍 自检
+                  自检
                 </button>
               </div>
 
@@ -313,8 +313,8 @@
 
               <div id="itab-params" class="itab-body active">
                 <div class="quick-actions">
-                  <button id="btn-load-buggy" class="btn btn-xs btn-danger-outline">恢复翻车原参</button>
-                  <button id="btn-load-fixed" class="btn btn-xs btn-green-outline">✨ 填入参考修复参数</button>
+                  <button id="btn-load-buggy" class="btn btn-xs btn-danger-outline">恢复原参</button>
+                  <button id="btn-load-fixed" class="btn btn-xs btn-green-outline">填入参考参数</button>
                 </div>
                 <div id="param-sliders" class="param-sliders"></div>
                 <div id="fix-hint" class="fix-hint"></div>
@@ -345,7 +345,7 @@
 
           <div id="cap-pyserial-warn" class="verdict-card warn hidden" style="margin-bottom:12px;">
             <div class="verdict-text">
-              ⚠️ 未检测到可选依赖 <code>pyserial</code>（不影响离线回放分析）。如需在界面直连 COM 口收包，请先在终端执行：<code>pip install pyserial</code>，然后刷新端口或重启工作台。
+              未检测到可选依赖 <code>pyserial</code>（不影响离线回放分析）。如需在界面直连 COM 口收包，请先在终端执行：<code>pip install pyserial</code>，然后刷新端口或重启工作台。
             </div>
           </div>
 
@@ -386,11 +386,11 @@
               </label>
 
               <div class="cap-btn-row">
-                <button type="button" id="btn-cap-start" class="btn btn-run-gold">⤓ 开始监听收包</button>
+                <button type="button" id="btn-cap-start" class="btn btn-run-gold">开始监听收包</button>
                 <button type="button" id="btn-cap-stop" class="btn btn-danger-outline" disabled>停止监听</button>
               </div>
               <button type="button" id="btn-cap-save-pending" class="btn btn-green-outline hidden" style="margin-top:6px;">
-                💾 保存内存暂存副本到磁盘
+                保存内存暂存副本到磁盘
               </button>
               <div id="cap-error" class="compile-error hidden"></div>
             </div>
@@ -613,7 +613,7 @@
       </div>
       <div class="modal-body model-modal-body">
         <div class="fix-hint" style="margin-top:0;">
-          💡 SolidWorks 导出建议：隐藏螺丝、走线和内部齿轮，仅保留底盘或云台/连杆外壳，另存为 <strong>二进制 STL（粗略质量）</strong> 或 <strong>OBJ</strong>（建议 <code>&lt; 5 MB</code> / <code>20,000 面</code> 以内；超出自动抽样保流畅）。
+          SolidWorks 导出建议：隐藏螺丝、走线和内部齿轮，仅保留底盘或云台/连杆外壳，另存为 <strong>二进制 STL（粗略质量）</strong> 或 <strong>OBJ</strong>（建议 <code>&lt; 5 MB</code> / <code>20,000 面</code> 以内；超出自动抽样保流畅）。
         </div>
 
         <div class="model-slots">

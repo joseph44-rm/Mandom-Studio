@@ -358,7 +358,7 @@
       return [cx + rx * s, cy - ry * s];
     };
 
-    ctx.strokeStyle = "rgba(56, 189, 248, 0.12)";
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.06)";
     ctx.lineWidth = 1;
     const gridY = -0.45;
     ctx.beginPath();
@@ -379,9 +379,9 @@
     const axLen = 0.22;
     const orig = projWorld(0, gridY, 0);
     [
-      [axLen, 0, 0, "rgba(255,93,108,0.65)", "X"],
-      [0, axLen, 0, "rgba(34,211,166,0.65)", "Y"],
-      [0, 0, axLen, "rgba(56,189,248,0.65)", "Z"],
+      [axLen, 0, 0, "rgba(212,106,106,0.7)", "X"],
+      [0, axLen, 0, "rgba(82,176,134,0.7)", "Y"],
+      [0, 0, axLen, "rgba(98,158,212,0.7)", "Z"],
     ].forEach(([ax, ay, az, col, lbl]) => {
       const end = projWorld(ax, gridY + ay, az);
       ctx.strokeStyle = col;
@@ -407,7 +407,7 @@
       const p0 = projWorld(0, 0.05, 0);
       const p1 = projWorld(tx, ty + 0.05, tz);
       ctx.save();
-      ctx.strokeStyle = "rgba(56, 189, 248, 0.72)";
+      ctx.strokeStyle = "rgba(98, 158, 212, 0.7)";
       ctx.setLineDash([5, 4]);
       ctx.lineWidth = 1.6;
       ctx.beginPath();
@@ -422,8 +422,8 @@
       renderMeshLayer(ctx, w, h, baseMesh, {
         camYaw: cam.yaw, camPitch: cam.pitch, camZoom: cam.zoom,
         partAxis: "y", partRad: 0,
-        fillRgba: "rgba(100, 116, 139, 0.10)",
-        strokeRgba: "rgba(148, 163, 184, 0.42)",
+        fillRgba: "rgba(113, 113, 122, 0.10)",
+        strokeRgba: "rgba(161, 161, 170, 0.36)",
         lineWidth: 0.9,
         shaded,
         scaleFactor: 1.05,
@@ -437,8 +437,8 @@
       renderMeshLayer(ctx, w, h, movingMesh, {
         camYaw: cam.yaw, camPitch: cam.pitch, camZoom: cam.zoom,
         partAxis, partRad: realRad,
-        fillRgba: "rgba(255, 93, 108, 0.18)",
-        strokeRgba: "rgba(255, 93, 108, 0.78)",
+        fillRgba: "rgba(212, 106, 106, 0.16)",
+        strokeRgba: "rgba(212, 106, 106, 0.76)",
         lineWidth: 1.0,
         shaded,
         scaleFactor: 0.92,
@@ -451,8 +451,8 @@
         renderMeshLayer(ctx, w, h, movingMesh, {
           camYaw: cam.yaw, camPitch: cam.pitch, camZoom: cam.zoom,
           partAxis, partRad: simRad,
-          fillRgba: "rgba(34, 211, 166, 0.16)",
-          strokeRgba: "rgba(34, 211, 166, 0.85)",
+          fillRgba: "rgba(82, 176, 134, 0.15)",
+          strokeRgba: "rgba(82, 176, 134, 0.80)",
           lineWidth: 1.1,
           shaded,
           scaleFactor: 0.94,

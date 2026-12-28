@@ -43,8 +43,8 @@ CHANNEL_ROLE_NAMES = {
 }
 
 CHANNEL_PALETTE = [
-    "#38bdf8", "#ff5d6c", "#22d3a6", "#f5c451",
-    "#a78bfa", "#fb923c", "#f472b6", "#94a3b8",
+    "#629ed4", "#d46a6a", "#52b086", "#c9a24b",
+    "#9b8bc9", "#d48d59", "#c77ea4", "#8e96a0",
 ]
 
 ROBOT_TYPE_NAMES = {

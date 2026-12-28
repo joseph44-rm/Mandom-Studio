@@ -112,7 +112,7 @@
         <div>独立监听端口：<strong>http://127.0.0.1:${data.port}/</strong>（已避开 8765 等仿真端口）</div>
         <div>C 热编译器：<strong>${data.compiler ? data.compiler.version : "未知"}</strong></div>
         <div>编译器路径：<code>${(data.compiler && data.compiler.path) || "未找到"}</code></div>
-        <div>开源仓库：<a style="color:#38bdf8" href="${data.repo}" target="_blank">${data.repo}</a></div>
+        <div>开源仓库：<a href="${data.repo}" target="_blank">${data.repo}</a></div>
       `;
     } catch (e) {
       $("cc-badge").textContent = "后端未连接";
@@ -258,9 +258,9 @@
   function refreshActions() {
     const blocked = !analysisAvailable();
     $("btn-run-sim").disabled = blocked || jobs.has("simulate");
-    $("btn-run-sim").textContent = jobs.has("simulate") ? "正在编译并推演…" : "⏪ 开始时间倒流推演（Mandom）";
+    $("btn-run-sim").textContent = jobs.has("simulate") ? "正在编译并推演…" : "运行推演";
     $("btn-verify-replay").disabled = !analysisAvailable("verify_replay") || jobs.has("verify_replay");
-    $("btn-verify-replay").textContent = jobs.has("verify_replay") ? "校验中…" : (state.meta?.numeric_comparison_available ? "仅比对数值" : "🔍 自检");
+    $("btn-verify-replay").textContent = jobs.has("verify_replay") ? "校验中…" : (state.meta?.numeric_comparison_available ? "仅比对数值" : "自检");
     $("btn-exec-sweep").disabled = blocked || jobs.has("sweep") || state.simMode === "shadow";
     for (const id of ["btn-open-sweep", "btn-load-fixed", "btn-load-buggy"]) $(id).disabled = blocked;
     if (state.meta?.project) $("btn-load-buggy").disabled = false;
@@ -360,7 +360,7 @@
     $("project-save").classList.toggle("hidden", !project);
     $("project-edit").textContent = project ? "工程设置" : "绑定工程";
     $("btn-load-fixed").classList.toggle("hidden", project);
-    $("btn-load-buggy").textContent = project ? "恢复基线" : "恢复翻车原参";
+    $("btn-load-buggy").textContent = project ? "恢复基线" : "恢复原参";
     state.sampleId = data.sample_id;
     state.header = data.header;
     state.meta = data.meta;
@@ -406,7 +406,7 @@
         document.querySelectorAll("#scope-tabs .tab-btn").forEach((b) => b.classList.toggle("active", b.dataset.view === "tracking"));
       }
     }
-    $("fix-hint").textContent = `💡 参考修复思路：${data.meta.fix_summary}`;
+    $("fix-hint").textContent = `参考修复思路：${data.meta.fix_summary}`;
     if (project) $("fix-hint").textContent = data.meta.fix_summary;
     $("code-filename").textContent = data.meta.algo_file || "algo.c";
     $("code-editor").value = state.code;
@@ -445,7 +445,7 @@
   function resetVerdict() {
     const vc = $("verdict-card");
     vc.className = "verdict-card";
-    vc.innerHTML = `<div class="verdict-text">已定位推荐分叉点 <strong>${frameTimeStr(state.forkIdx)}</strong>。可先点击【✨ 填入参考修复参数】或直接修改 C 代码后推演。</div>`;
+    vc.innerHTML = `<div class="verdict-text">已定位推荐分叉点 <strong>${frameTimeStr(state.forkIdx)}</strong>。可先点击「填入参考参数」或直接修改 C 代码后推演。</div>`;
     if (state.meta?.project) vc.textContent = state.meta.baseline_passed ? "工程基线已核对，等待推演" : "请先用工程基线自检，至少保留 5 帧。";
     else if (!analysisAvailable()) vc.textContent = state.meta?.binding_warning || "当前可查看波形。运行控制器需要 GCC 或 Clang。";
     $("metrics-grid").innerHTML = "";
@@ -1268,10 +1268,7 @@
     const simP24 = state.simResult ? state.simResult.series.p24v[idx] : null;
 
     ctx.clearRect(0, 0, w, h);
-    const bg = ctx.createRadialGradient(w / 2, h / 2, 10, w / 2, h / 2, Math.max(w, h) * 0.7);
-    bg.addColorStop(0, "#141d2b");
-    bg.addColorStop(1, "#090c12");
-    ctx.fillStyle = bg;
+    ctx.fillStyle = "#121214";
     ctx.fillRect(0, 0, w, h);
 
     const cx = w / 2;
@@ -1308,7 +1305,7 @@
       return;
     }
     // 绘制地面透视网格
-    ctx.strokeStyle = "rgba(56, 189, 248, 0.10)";
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.06)";
     ctx.lineWidth = 1;
     for (let i = -4; i <= 4; i++) {
       ctx.beginPath();
@@ -1330,15 +1327,15 @@
       ctx.translate(cx, cy - 6);
 
       // 底盘框
-      ctx.fillStyle = "#1c2638";
-      ctx.strokeStyle = "#3a4d6e";
+      ctx.fillStyle = "#1f1f24";
+      ctx.strokeStyle = "#484852";
       ctx.lineWidth = 2;
       ctx.beginPath();
       ctx.roundRect(-52, -40, 104, 80, 10);
       ctx.fill();
       ctx.stroke();
       // 4 个麦轮
-      ctx.fillStyle = "#2b3648";
+      ctx.fillStyle = "#2c2c34";
       [[-58, -32], [44, -32], [-58, 12], [44, 12]].forEach(([x, y]) => {
         ctx.fillRect(x, y, 14, 22);
       });
@@ -1367,7 +1364,7 @@
         // 装甲头
         ctx.beginPath();
         ctx.arc(0, 0, dashed ? 18 : 21, 0, Math.PI * 2);
-        ctx.fillStyle = dashed ? "rgba(34,211,166,0.18)" : "rgba(255,93,108,0.22)";
+        ctx.fillStyle = dashed ? "rgba(82,176,134,0.16)" : "rgba(212,106,106,0.18)";
         ctx.fill();
         ctx.stroke();
         ctx.restore();
@@ -1377,7 +1374,7 @@
       const tRad = (-f.target * Math.PI) / 180;
       ctx.save();
       ctx.rotate(tRad);
-      ctx.strokeStyle = "rgba(56, 189, 248, 0.7)";
+      ctx.strokeStyle = "rgba(98, 158, 212, 0.72)";
       ctx.setLineDash([4, 4]);
       ctx.lineWidth = 1.8;
       ctx.beginPath();
@@ -1387,12 +1384,12 @@
       ctx.restore();
 
       // 真实历史云台（红）
-      drawTurret(f.measure, "#ff5d6c", false, "真实");
+      drawTurret(f.measure, "#d46a6a", false, "真实");
       // 平行宇宙幻影云台（绿）
-      if (simM !== null) drawTurret(simM, "#22d3a6", true, "平行宇宙");
+      if (simM !== null) drawTurret(simM, "#52b086", true, "平行宇宙");
 
       ctx.restore();
-      $("hud-overlay").innerHTML = `<span>视觉:${f.v_ok ? `${f.v_age}ms` : "<b style='color:#ff5d6c'>丢帧!</b>"}</span><span>偏差:${(f.target - f.measure).toFixed(1)}°</span>`;
+      $("hud-overlay").innerHTML = `<span>视觉:${f.v_ok ? `${f.v_age}ms` : "<b style='color:#d46a6a'>丢帧!</b>"}</span><span>偏差:${(f.target - f.measure).toFixed(1)}°</span>`;
     } else if (rtype === 2) {
       // 全向底盘速度箭头 + 60J 缓冲能量双弧仪表
       ctx.save();
@@ -1414,13 +1411,13 @@
         ctx.arc(0, 0, r, startA, startA + spanA * frac);
         ctx.stroke();
       };
-      drawArc(f.buf_j, cutReal ? "#ff2233" : "#ff5d6c", Math.PI * 0.65, Math.PI * 0.8);
-      if (simBuf !== null) drawArc(simBuf, cutSim ? "#ffaa00" : "#22d3a6", -Math.PI * 0.45, Math.PI * 0.8);
+      drawArc(f.buf_j, cutReal ? "#d95050" : "#d46a6a", Math.PI * 0.65, Math.PI * 0.8);
+      if (simBuf !== null) drawArc(simBuf, cutSim ? "#c9a24b" : "#52b086", -Math.PI * 0.45, Math.PI * 0.8);
 
       // 车身
-      ctx.fillStyle = cutReal ? "rgba(255,40,60,0.28)" : "#1b2638";
-      ctx.strokeStyle = cutReal ? "#ff5d6c" : "#38bdf8";
-      ctx.lineWidth = 2.2;
+      ctx.fillStyle = cutReal ? "rgba(212,106,106,0.22)" : "#1f1f24";
+      ctx.strokeStyle = cutReal ? "#d46a6a" : "#629ed4";
+      ctx.lineWidth = 2.0;
       ctx.beginPath();
       ctx.roundRect(-36, -44, 72, 88, 9);
       ctx.fill();
@@ -1428,15 +1425,15 @@
 
       // 速度矢量
       const vLen = f.measure * 16;
-      ctx.strokeStyle = "#ff5d6c";
-      ctx.lineWidth = 4;
+      ctx.strokeStyle = "#d46a6a";
+      ctx.lineWidth = 3.5;
       ctx.beginPath();
       ctx.moveTo(0, 0);
       ctx.lineTo(0, -vLen);
       ctx.stroke();
 
       if (simM !== null) {
-        ctx.strokeStyle = "#22d3a6";
+        ctx.strokeStyle = "#52b086";
         ctx.setLineDash([5, 3]);
         ctx.lineWidth = 3;
         ctx.beginPath();
@@ -1451,7 +1448,7 @@
       ctx.save();
       ctx.translate(cx, cy + 16);
       // 固定基座
-      ctx.fillStyle = "#223045";
+      ctx.fillStyle = "#2a2a32";
       ctx.fillRect(-34, 0, 68, 16);
 
       const drawArm = (rad, color, dashed) => {
@@ -1472,11 +1469,11 @@
         ctx.restore();
       };
 
-      drawArm(f.target, "rgba(56,189,248,0.65)", true);
-      drawArm(f.measure, "#ff5d6c", false);
-      if (simM !== null) drawArm(simM, "#22d3a6", true);
+      drawArm(f.target, "rgba(98,158,212,0.68)", true);
+      drawArm(f.measure, "#d46a6a", false);
+      if (simM !== null) drawArm(simM, "#52b086", true);
 
-      ctx.fillStyle = "#f5c451";
+      ctx.fillStyle = "#c9a24b";
       ctx.beginPath();
       ctx.arc(0, 0, 10, 0, Math.PI * 2);
       ctx.fill();
@@ -1520,33 +1517,33 @@
     }
     if (state.scopeView === "tracking") {
       const list = [
-        { name: "目标", color: "#38bdf8", data: f.map((x) => x.target), dash: [4, 3] },
-        { name: "真实历史", color: "#ff5d6c", data: f.map((x) => x.measure) },
+        { name: "目标", color: "#629ed4", data: f.map((x) => x.target), dash: [4, 3] },
+        { name: "真实历史", color: "#d46a6a", data: f.map((x) => x.measure) },
       ];
-      if (s) list.push({ name: "平行宇宙", color: "#22d3a6", data: s.measure, lw: 2.2 });
+      if (s) list.push({ name: "平行宇宙", color: "#52b086", data: s.measure, lw: 2.0 });
       return list;
     }
     if (state.scopeView === "output") {
       const list = [
-        { name: "真实输出", color: "#ff5d6c", data: f.map((x) => x.cmd_out) },
-        { name: "I 项", color: "#a78bfa", data: f.map((x) => x.i), dash: [3, 3] },
-        { name: "D 项", color: "#fb923c", data: f.map((x) => x.d), dash: [2, 2] },
+        { name: "真实输出", color: "#d46a6a", data: f.map((x) => x.cmd_out) },
+        { name: "I 项", color: "#9b8bc9", data: f.map((x) => x.i), dash: [3, 3] },
+        { name: "D 项", color: "#d48d59", data: f.map((x) => x.d), dash: [2, 2] },
       ];
-      if (s) list.push({ name: "新代码输出", color: "#22d3a6", data: s.cmd_out, lw: 2.2 });
+      if (s) list.push({ name: "新代码输出", color: "#52b086", data: s.cmd_out, lw: 2.0 });
       return list;
     }
     if (state.scopeView === "power") {
       const list = [
-        { name: "功率上限(W)", color: "#38bdf8", data: f.map((x) => x.p_lim), dash: [5, 3] },
-        { name: "真实功率(W)", color: "#ff5d6c", data: f.map((x) => x.p_act) },
-        { name: "真实缓冲(J)", color: "#f5c451", data: f.map((x) => x.buf_j) },
+        { name: "功率上限(W)", color: "#629ed4", data: f.map((x) => x.p_lim), dash: [5, 3] },
+        { name: "真实功率(W)", color: "#d46a6a", data: f.map((x) => x.p_act) },
+        { name: "真实缓冲(J)", color: "#c9a24b", data: f.map((x) => x.buf_j) },
       ];
-      if (s) list.push({ name: "推演缓冲(J)", color: "#22d3a6", data: s.buf_j, lw: 2.2 });
+      if (s) list.push({ name: "推演缓冲(J)", color: "#52b086", data: s.buf_j, lw: 2.0 });
       return list;
     }
     return [
-      { name: "真实速率", color: "#ff5d6c", data: f.map((x) => x.rate) },
-      { name: "视觉延迟(ms)", color: "#f5c451", data: f.map((x) => x.v_age) },
+      { name: "真实速率", color: "#d46a6a", data: f.map((x) => x.rate) },
+      { name: "视觉延迟(ms)", color: "#c9a24b", data: f.map((x) => x.v_age) },
     ];
   }
 
@@ -1570,7 +1567,7 @@
     $("custom-ch-bar").classList.toggle("hidden", state.scopeView !== "custom");
     const { ctx, w, h } = prepCanvas($("canvas-scope"));
     ctx.clearRect(0, 0, w, h);
-    ctx.fillStyle = "#0b1017";
+    ctx.fillStyle = "#121214";
     ctx.fillRect(0, 0, w, h);
 
     if (!state.frames.length) return;
@@ -1606,10 +1603,10 @@
     const toY = (v) => padT + (1 - (v - minV) / (maxV - minV)) * ph;
 
     // 网格与 Y 轴刻度
-    ctx.strokeStyle = "#1a2433";
+    ctx.strokeStyle = "#222227";
     ctx.lineWidth = 1;
     ctx.font = "10px " + getComputedStyle(document.body).getPropertyValue("--font-mono");
-    ctx.fillStyle = "#708198";
+    ctx.fillStyle = "#767680";
     ctx.textAlign = "right";
     for (let g = 0; g <= 4; g++) {
       const val = maxV - (g / 4) * (maxV - minV);
@@ -1639,14 +1636,14 @@
 
     // 平行宇宙生效区域背景高亮
     const fx = toX(state.forkIdx);
-    ctx.fillStyle = "rgba(34, 211, 166, 0.04)";
+    ctx.fillStyle = "rgba(82, 176, 134, 0.035)";
     ctx.fillRect(fx, padT, w - padR - fx, ph);
 
     // 绘制折线
     for (const sr of series) {
       ctx.save();
       ctx.strokeStyle = sr.color;
-      ctx.lineWidth = sr.lw || 1.6;
+      ctx.lineWidth = sr.lw || 1.5;
       if (sr.dash) ctx.setLineDash(sr.dash);
       ctx.beginPath();
       state.axis.trace(sr.data, pw, (i, move) => {
@@ -1658,11 +1655,11 @@
       ctx.restore();
     }
 
-    // 分叉点金色虚线
+    // 分叉点琥珀虚线
     ctx.save();
-    ctx.strokeStyle = "#f5c451";
+    ctx.strokeStyle = "#c9a24b";
     ctx.setLineDash([4, 4]);
-    ctx.lineWidth = 1.5;
+    ctx.lineWidth = 1.4;
     ctx.beginPath();
     ctx.moveTo(fx, padT);
     ctx.lineTo(fx, padT + ph);
@@ -1671,8 +1668,8 @@
 
     // 当前播放头
     const px = toX(Math.round(state.playIdx));
-    ctx.strokeStyle = "rgba(255,255,255,0.75)";
-    ctx.lineWidth = 1.3;
+    ctx.strokeStyle = "rgba(228,228,231,0.7)";
+    ctx.lineWidth = 1.2;
     ctx.beginPath();
     ctx.moveTo(px, padT);
     ctx.lineTo(px, padT + ph);
@@ -1681,13 +1678,13 @@
     // 悬停十字准星
     if (state.hoverIdx >= 0 && state.hoverIdx < state.frames.length) {
       const hx = toX(state.hoverIdx);
-      ctx.strokeStyle = "rgba(138, 151, 171, 0.4)";
+      ctx.strokeStyle = "rgba(161, 161, 170, 0.35)";
       ctx.beginPath();
       ctx.moveTo(hx, padT);
       ctx.lineTo(hx, padT + ph);
       ctx.stroke();
     }
-    for (const [key, color] of [["a", "#38bdf8"], ["b", "#f0abfc"]]) {
+    for (const [key, color] of [["a", "#629ed4"], ["b", "#b495d6"]]) {
       if (view[key] == null) continue;
       const x = toX(view[key]);
       if (x < padL || x > w - padR) continue;
@@ -1724,7 +1721,7 @@
   function drawTimeline(playIdx) {
     const { ctx, w, h } = prepCanvas($("canvas-timeline"));
     ctx.clearRect(0, 0, w, h);
-    ctx.fillStyle = "#0b1017";
+    ctx.fillStyle = "#121214";
     ctx.fillRect(0, 0, w, h);
 
     const padL = 68, padR = 14;
@@ -1733,23 +1730,23 @@
     const toX = (i) => padL + state.axis.ratio(i) * pw;
 
     const tracks = [
-      { label: "跟踪响应", y: 8, h: 24, color: "rgba(56,189,248,0.12)" },
-      { label: "控制输出", y: 36, h: 24, color: "rgba(245,196,81,0.08)" },
-      { label: "功率/视觉", y: 64, h: 24, color: "rgba(34,211,166,0.08)" },
-      { label: "故障红点", y: 92, h: 22, color: "rgba(255,93,108,0.09)" },
+      { label: "跟踪响应", y: 8, h: 24, color: "rgba(255,255,255,0.025)" },
+      { label: "控制输出", y: 36, h: 24, color: "rgba(255,255,255,0.02)" },
+      { label: "功率/视觉", y: 64, h: 24, color: "rgba(255,255,255,0.025)" },
+      { label: "故障红点", y: 92, h: 22, color: "rgba(212,106,106,0.04)" },
     ];
 
     ctx.font = "10.5px " + getComputedStyle(document.body).getPropertyValue("--font-ui");
     for (const tr of tracks) {
-      ctx.fillStyle = "#111824";
+      ctx.fillStyle = "#18181b";
       ctx.fillRect(0, tr.y, padL - 4, tr.h);
-      ctx.fillStyle = "#8a97ab";
+      ctx.fillStyle = "#8a8a93";
       ctx.textAlign = "right";
       ctx.fillText(tr.label, padL - 10, tr.y + tr.h / 2 + 4);
 
       ctx.fillStyle = tr.color;
       ctx.fillRect(padL, tr.y, pw, tr.h);
-      ctx.strokeStyle = "#1e293b";
+      ctx.strokeStyle = "#222227";
       ctx.strokeRect(padL, tr.y, pw, tr.h);
     }
 
@@ -1776,17 +1773,17 @@
       ctx.stroke();
     };
 
-    drawMiniLine(tracks[0].y, tracks[0].h, (f) => f.measure, "#ff5d6c");
-    drawMiniLine(tracks[1].y, tracks[1].h, (f) => f.cmd_out, "#f5c451");
-    drawMiniLine(tracks[2].y, tracks[2].h, (f) => f.buf_j, "#22d3a6");
+    drawMiniLine(tracks[0].y, tracks[0].h, (f) => f.measure, "#d46a6a");
+    drawMiniLine(tracks[1].y, tracks[1].h, (f) => f.cmd_out, "#c9a24b");
+    drawMiniLine(tracks[2].y, tracks[2].h, (f) => f.buf_j, "#52b086");
 
-    ctx.fillStyle = "#92baf5";
+    ctx.fillStyle = "#7a9fc7";
     for (const i of state.axis.marks) ctx.fillRect(toX(i), 3, 1, 5);
 
     // 故障色块条
     for (let i = 0; i < n; i++) {
       if (state.frames[i].fault) {
-        ctx.fillStyle = "rgba(255, 93, 108, 0.78)";
+        ctx.fillStyle = "rgba(212, 106, 106, 0.72)";
         ctx.fillRect(toX(i), tracks[3].y + 3, Math.max(2, pw / n), tracks[3].h - 6);
       }
     }
@@ -1794,7 +1791,7 @@
     // 事件标记红点 & 触发菱形
     for (const ev of state.events) {
       const x = toX(ev.index);
-      ctx.fillStyle = ev.kind === "trigger" ? "#f5c451" : "#ff5d6c";
+      ctx.fillStyle = ev.kind === "trigger" ? "#c9a24b" : "#d46a6a";
       ctx.beginPath();
       ctx.arc(x, tracks[3].y + tracks[3].h / 2, ev.kind === "trigger" ? 4.5 : 3.2, 0, Math.PI * 2);
       ctx.fill();
@@ -1804,22 +1801,22 @@
     if (view.span < state.axis.duration) {
       const x = padL + pw * view.start / state.axis.duration;
       const width = Math.max(1, pw * view.span / state.axis.duration);
-      ctx.fillStyle = "rgba(56,189,248,.09)";
+      ctx.fillStyle = "rgba(228,228,231,.07)";
       ctx.fillRect(x, 2, width, h - 4);
-      ctx.strokeStyle = "#38bdf8";
+      ctx.strokeStyle = "#71717a";
       ctx.lineWidth = 1;
       ctx.strokeRect(x, 2, width, h - 4);
     }
 
-    // 分叉点金色菱形竖线
+    // 分叉点琥珀菱形竖线
     const fx = toX(state.forkIdx);
-    ctx.strokeStyle = "#f5c451";
-    ctx.lineWidth = 2;
+    ctx.strokeStyle = "#c9a24b";
+    ctx.lineWidth = 1.8;
     ctx.beginPath();
     ctx.moveTo(fx, 4);
     ctx.lineTo(fx, h - 4);
     ctx.stroke();
-    ctx.fillStyle = "#f5c451";
+    ctx.fillStyle = "#c9a24b";
     ctx.beginPath();
     ctx.moveTo(fx, 0);
     ctx.lineTo(fx + 6, 7);
