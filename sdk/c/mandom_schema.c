@@ -76,7 +76,12 @@ int32_t MandomSchema_ExportStream(const MandomSchemaBox_t *sb, MandomWriteFn_t w
     return 0;
 }
 
+int MandomSchema_ResetFrozen(MandomSchemaBox_t *sb, uint32_t generation)
+{ (void)sb; (void)generation; return -1; }
+
 #else
+
+static uint32_t generation_counter;
 
 static uint16_t v2_crc16_update(uint16_t crc, const uint8_t *data, size_t len)
 {
@@ -119,6 +124,9 @@ int MandomSchema_Init(MandomSchemaBox_t *sb,
     }
 
     memset(sb, 0, sizeof(*sb));
+    MANDOM_ENTER_CRITICAL();
+    sb->generation = ++generation_counter;
+    MANDOM_EXIT_CRITICAL();
     memcpy(sb->channels, channels, (size_t)channel_count * sizeof(MandomChannelDesc_t));
     sb->channel_count   = channel_count;
     sb->sample_bytes    = sample_bytes;
@@ -132,10 +140,15 @@ int MandomSchema_Init(MandomSchemaBox_t *sb,
     return 0;
 }
 
-void MandomSchema_Reset(MandomSchemaBox_t *sb)
+static int reset_box(MandomSchemaBox_t *sb, int guarded, uint32_t generation)
 {
-    if (!sb) return;
+    if (!sb) return -1;
     MANDOM_ENTER_CRITICAL();
+    if (guarded && (sb->state != MANDOM_STATE_FROZEN || sb->generation != generation)) {
+        MANDOM_EXIT_CRITICAL();
+        return -1;
+    }
+    sb->generation = ++generation_counter;
     sb->write_idx       = 0u;
     sb->count           = 0u;
     sb->post_remaining  = 0u;
@@ -144,6 +157,17 @@ void MandomSchema_Reset(MandomSchemaBox_t *sb)
     sb->trigger_reason  = (uint8_t)MANDOM_TRIG_NONE;
     sb->state           = MANDOM_STATE_RECORDING;
     MANDOM_EXIT_CRITICAL();
+    return 0;
+}
+
+void MandomSchema_Reset(MandomSchemaBox_t *sb)
+{
+    (void)reset_box(sb, 0, 0u);
+}
+
+int MandomSchema_ResetFrozen(MandomSchemaBox_t *sb, uint32_t generation)
+{
+    return reset_box(sb, 1, generation);
 }
 
 void MandomSchema_Trigger(MandomSchemaBox_t *sb, MandomTriggerReason_t reason)

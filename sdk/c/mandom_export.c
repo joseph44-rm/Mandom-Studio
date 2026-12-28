@@ -245,6 +245,7 @@ int MandomExport_Init(MandomExporter_t *exp,
     exp->cfg         = cfg ? *cfg : MandomExport_DefaultConfig();
 
     size_t max_allowed = tx_buf_size - MANDOM_PKT_OVERHEAD;
+    if (max_allowed > MANDOM_PKT_MAX_PAYLOAD) max_allowed = MANDOM_PKT_MAX_PAYLOAD;
     if (exp->cfg.max_payload == 0u || exp->cfg.max_payload > max_allowed) {
         exp->cfg.max_payload = (uint16_t)((max_allowed > 65535u) ? 65535u : max_allowed);
     }
@@ -286,6 +287,12 @@ int MandomExport_StartV1(MandomExporter_t *exp,
     if (exp->state == MANDOM_EXP_TX_IN_FLIGHT || exp->tx_hw_pending) return -2; /* 严禁在 DMA 仍持有 tx_buf 时覆盖状态 */
 
     MANDOM_ENTER_CRITICAL();
+    if (!Mandom_IsFrozen(bb)) {
+        MANDOM_EXIT_CRITICAL();
+        return -3;
+    }
+    exp->state = MANDOM_EXP_IDLE;
+    exp->snap_generation = bb->generation;
     exp->src_type         = MANDOM_SRC_V1;
     exp->bb_v1            = bb;
     exp->sb_v2            = NULL;
@@ -319,6 +326,12 @@ int MandomExport_StartV2(MandomExporter_t *exp,
     if (exp->state == MANDOM_EXP_TX_IN_FLIGHT || exp->tx_hw_pending) return -2;
 
     MANDOM_ENTER_CRITICAL();
+    if (!MandomSchema_IsFrozen(sb)) {
+        MANDOM_EXIT_CRITICAL();
+        return -3;
+    }
+    exp->state = MANDOM_EXP_IDLE;
+    exp->snap_generation = sb->generation;
     exp->src_type         = MANDOM_SRC_V2;
     exp->bb_v1            = NULL;
     exp->sb_v2            = sb;
@@ -374,13 +387,19 @@ MandomExportState_t MandomExport_Poll(MandomExporter_t *exp, uint32_t now_ms)
             prepare_packet(exp);
         }
         {
+            /* 投递前发布占用状态，允许端口在 send_fn 返回之前报告完成。 */
+            exp->state_ts_ms = now_ms;
+            exp->tx_hw_pending = 1u;
+            exp->state = MANDOM_EXP_TX_IN_FLIGHT;
             MandomTxStatus_t rc = exp->send_fn(exp->tx_buf, exp->tx_pkt_len, exp->user_ctx);
             if (rc == MANDOM_TX_OK) {
-                exp->busy_active   = 0u;
-                exp->tx_hw_pending = 1u;
-                exp->state         = MANDOM_EXP_TX_IN_FLIGHT;
-                exp->state_ts_ms   = now_ms;
-            } else if (rc == MANDOM_TX_BUSY) {
+                exp->busy_active = 0u;
+                break;  /* 回调可能已经切换到 WAIT_ACK，不能再覆盖它 */
+            }
+            if (exp->state != MANDOM_EXP_TX_IN_FLIGHT) break;
+            exp->tx_hw_pending = 0u;  /* BUSY/ERROR 契约为端口未接管缓冲 */
+            exp->state = MANDOM_EXP_SENDING;
+            if (rc == MANDOM_TX_BUSY) {
                 if (!exp->busy_active) {
                     exp->busy_active   = 1u;
                     exp->busy_start_ms = now_ms;
@@ -422,16 +441,16 @@ MandomExportState_t MandomExport_Poll(MandomExporter_t *exp, uint32_t now_ms)
 
 void MandomExport_OnTxComplete(MandomExporter_t *exp, uint32_t now_ms)
 {
-    if (!exp) return;
+    if (!exp || !exp->tx_hw_pending) return;
     exp->tx_hw_pending = 0u;
     if (exp->state != MANDOM_EXP_TX_IN_FLIGHT) return;
-    exp->state       = MANDOM_EXP_WAIT_ACK;
     exp->state_ts_ms = now_ms;
+    exp->state       = MANDOM_EXP_WAIT_ACK;
 }
 
 void MandomExport_OnTxError(MandomExporter_t *exp, uint32_t now_ms)
 {
-    if (!exp) return;
+    if (!exp || !exp->tx_hw_pending) return;
     exp->tx_hw_pending = 0u;
     if (exp->state != MANDOM_EXP_TX_IN_FLIGHT) return;
     schedule_retry(exp, now_ms, 1u);
@@ -457,7 +476,7 @@ int MandomExport_OnRxPacket(MandomExporter_t *exp, const uint8_t *rx_buf, size_t
     uint16_t seq      = read_le16(&rx_buf[8]);
 
     /* 过滤旧会话残留 ACK/NACK */
-    if (sid != exp->session_id) return 0;
+    if (sid != exp->session_id || plen != 0u || exp->state == MANDOM_EXP_DONE) return 0;
 
     if (msg_type == (uint8_t)MANDOM_MSG_ABORT) {
         exp->state    = MANDOM_EXP_FAILED;
@@ -491,6 +510,11 @@ int MandomExport_OnRxPacket(MandomExporter_t *exp, const uint8_t *rx_buf, size_t
     if (msg_type == (uint8_t)MANDOM_MSG_ACK) {
         /* 唯一允许进入 DONE 的条件：PC 端完成全部数据包、主体 CRC 与可选 MCKP CRC 校验后回传 ACK(0xFFFF) */
         if (seq == 0xFFFFu && exp->cur_seq + 1u >= exp->total_packets) {
+            /* MXPT 1.2 保持 18 B 控制帧，要求回显总包数与本次完整数据摘要。 */
+            const uint32_t echo = ((uint32_t)(rx_buf[5] >> 3) << 16) | read_le16(rx_buf + 14);
+            if ((rx_buf[5] & 7u) != MANDOM_PKT_FLAG_HAS_DIGEST ||
+                read_le16(rx_buf + 10) != exp->total_packets || echo != exp->stream_digest21)
+                return 0;
             exp->state = MANDOM_EXP_DONE;
             return 1;
         }
@@ -521,7 +545,8 @@ int MandomExport_ResetV1IfConfirmed(MandomExporter_t *exp, MandomBlackbox_t *bb)
     if (!exp || !bb || !MandomExport_CanReset(exp)) {
         return -1;
     }
-    Mandom_Reset(bb);
+    if (exp->src_type != MANDOM_SRC_V1 || exp->bb_v1 != bb ||
+        Mandom_ResetFrozen(bb, exp->snap_generation) != 0) return -1;
     exp->state = MANDOM_EXP_IDLE;
     return 0;
 }
@@ -531,7 +556,8 @@ int MandomExport_ResetV2IfConfirmed(MandomExporter_t *exp, MandomSchemaBox_t *sb
     if (!exp || !sb || !MandomExport_CanReset(exp)) {
         return -1;
     }
-    MandomSchema_Reset(sb);
+    if (exp->src_type != MANDOM_SRC_V2 || exp->sb_v2 != sb ||
+        MandomSchema_ResetFrozen(sb, exp->snap_generation) != 0) return -1;
     exp->state = MANDOM_EXP_IDLE;
     return 0;
 }

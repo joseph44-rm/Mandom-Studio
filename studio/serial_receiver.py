@@ -392,11 +392,11 @@ class SerialCaptureManager:
         # 情况 2：收到孤立末包（seq == total - 1） -> 判断是“完成 ACK 丢失导致的末包重传”还是“内容冲突/无法确认”
         if total > 0 and seq == total - 1:
             payload_sha = hashlib.sha256(payload).hexdigest()
-            file_intact = (
-                rec.saved_path.exists()
-                and rec.saved_path.is_file()
-                and rec.saved_path.stat().st_size == rec.saved_size
-            )
+            try:
+                file_intact = (rec.saved_path.stat().st_size == rec.saved_size and
+                               hashlib.sha256(rec.saved_path.read_bytes()).hexdigest() == rec.stream_sha256)
+            except OSError:
+                file_intact = False
             can_prove_identical = (
                 total == rec.total_packets
                 and seq == rec.last_seq
@@ -407,7 +407,7 @@ class SerialCaptureManager:
                 and file_intact
             )
             if can_prove_identical:
-                final_ack = build_control_packet(MSG_ACK, sid, 0xFFFF, total)
+                final_ack = build_control_packet(MSG_ACK, sid, 0xFFFF, total, rec.digest21)
                 ok, werr = self._write_control_packet(ser, final_ack)
                 if ok:
                     with self._lock:
@@ -483,14 +483,16 @@ class SerialCaptureManager:
                     self._log(f"读取串口异常，监听已停止：{exc}")
                     break
 
-                if not chunk:
+                packets = deframer.feed(bytes(chunk or b""))
+                self._update(framing_errors=deframer.errors, resyncs=deframer.resyncs)
+                if not chunk and not packets:
                     time.sleep(0.01)
                     continue
 
                 with self._lock:
                     self._state["bytes_rx"] += len(chunk)
 
-                for pkt in deframer.feed(bytes(chunk)):
+                for pkt in packets:
                     if self._handle_saved_session_lookup(ser, rx, pkt):
                         continue
 

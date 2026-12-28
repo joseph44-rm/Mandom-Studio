@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import struct
 import zlib
+import time
 from dataclasses import dataclass
 from typing import Dict, List, Optional
 
@@ -92,9 +93,11 @@ def pack_stream_packets(
     return [pack_data_packet(session_id, i, total, p, stream_digest21=d21) for i, p in enumerate(parts)]
 
 
-def build_control_packet(msg_type: int, session_id: int, seq: int, total_packets: int = 0) -> bytes:
+def build_control_packet(msg_type: int, session_id: int, seq: int, total_packets: int = 0,
+                         digest21: Optional[int] = None) -> bytes:
     """构造 18 字节 ACK / NACK / ABORT 控制帧回传给车端 MCU。"""
-    hdr = PKT_HDR_STRUCT.pack(PKT_MAGIC, msg_type, 0, session_id, seq, total_packets, 0, 0)
+    flags, reserved = encode_packet_digest_fields(0, digest21)
+    hdr = PKT_HDR_STRUCT.pack(PKT_MAGIC, msg_type, flags, session_id, seq, total_packets, 0, reserved)
     crc = crc16_ccitt(hdr)
     return hdr + PKT_FOOTER_STRUCT.pack(crc)
 
@@ -185,6 +188,10 @@ class ReliableStreamReceiver:
             self.chunks = {}
             self.finished = False
             self.expected_digest21 = pkt_digest21
+        elif (pkt_digest21 is None) != (self.expected_digest21 is None):
+            self.reset()
+            return RxResult(build_control_packet(MSG_ABORT, sid, seq, total),
+                            error="同一会话的摘要标志改变，已中止", session_id=sid)
         elif pkt_digest21 is not None:
             if self.expected_digest21 is None:
                 self.expected_digest21 = pkt_digest21
@@ -299,7 +306,7 @@ class ReliableStreamReceiver:
             )
 
         self.finished = True
-        final_ack = build_control_packet(MSG_ACK, sid, 0xFFFF, self.total_packets)
+        final_ack = build_control_packet(MSG_ACK, sid, 0xFFFF, self.total_packets, self.expected_digest21)
         return RxResult(
             reply_packet=None if self.defer_final_ack else final_ack,
             final_ack_packet=final_ack,
@@ -321,27 +328,57 @@ class StreamDeframer:
     将任意分片或粘连的原始字节流准确切分为完整的 "MXPT" 数据包。
     """
 
-    def __init__(self) -> None:
+    def __init__(self, max_payload: int = 128, partial_timeout: float = 0.5) -> None:
         self._buf = bytearray()
+        self.max_payload = max_payload
+        self.partial_timeout = partial_timeout
+        self._last_byte = 0.0
+        self.errors = 0
+        self.resyncs = 0
+        self._recovering = False
 
-    def feed(self, chunk: bytes) -> list[bytes]:
-        self._buf.extend(chunk)
-        packets: list[bytes] = []
-        while True:
+    def _reject(self) -> None:
+        del self._buf[:1]
+        self.errors += 1
+        self._recovering = True
+
+    def feed(self, chunk: bytes, *, now: Optional[float] = None) -> list[bytes]:
+        now = time.monotonic() if now is None else now
+        if self._buf and now - self._last_byte >= self.partial_timeout:
+            self._reject()
+        if chunk:
+            self._last_byte = now
+            self._buf.extend(chunk)
+        packets = []
+        while self._buf:
             idx = self._buf.find(PKT_MAGIC)
             if idx < 0:
-                if len(self._buf) > 3:
-                    del self._buf[:-3]
+                # 仅保留可能跨分片的前缀。
+                keep = next((i for i in (3, 2, 1) if self._buf.endswith(PKT_MAGIC[:i])), 0)
+                del self._buf[:len(self._buf) - keep]
                 break
-            if idx > 0:
-                del self._buf[:idx]
+            del self._buf[:idx]
             if len(self._buf) < PKT_HDR_STRUCT.size:
                 break
-            _, _, _, _, _, _, plen, _ = PKT_HDR_STRUCT.unpack_from(self._buf, 0)
-            total_len = PKT_OVERHEAD + plen
-            if len(self._buf) < total_len:
+            _, kind, _, _, seq, total, plen, _ = PKT_HDR_STRUCT.unpack_from(self._buf)
+            if kind == MSG_DATA:
+                valid = 0 < plen <= self.max_payload and seq < total <= 65000
+            else:
+                valid = kind in (MSG_ACK, MSG_NACK, MSG_ABORT) and plen == 0
+            if not valid:
+                self._reject()
+                continue
+            end = PKT_OVERHEAD + plen
+            if len(self._buf) < end:
                 break
-            pkt = bytes(self._buf[:total_len])
-            del self._buf[:total_len]
+            pkt = bytes(self._buf[:end])
+            if crc16_ccitt(pkt[:-2]) != PKT_FOOTER_STRUCT.unpack_from(pkt, end - 2)[0]:
+                packets.append(pkt)  # 通知上层回复 NACK，但不按损坏的长度跳过下一包。
+                self._reject()
+                continue
+            if self._recovering:
+                self.resyncs += 1
+                self._recovering = False
             packets.append(pkt)
+            del self._buf[:end]
         return packets

@@ -54,7 +54,12 @@ int32_t Mandom_ExportCheckpoints(const MandomCheckpoint_t *ckpts,
     return 0;
 }
 
+int Mandom_ResetFrozen(MandomBlackbox_t *bb, uint32_t generation)
+{ (void)bb; (void)generation; return -1; }
+
 #else
+
+static uint32_t generation_counter;
 
 int Mandom_Init(MandomBlackbox_t *bb,
                 MandomFrame_t *backing_buffer,
@@ -72,6 +77,9 @@ int Mandom_Init(MandomBlackbox_t *bb,
     }
 
     memset(bb, 0, sizeof(*bb));
+    MANDOM_ENTER_CRITICAL();
+    bb->generation = ++generation_counter;
+    MANDOM_EXIT_CRITICAL();
     bb->buffer          = backing_buffer;
     bb->capacity        = capacity_frames;
     bb->post_frames_cfg = post_trigger_frames;
@@ -89,12 +97,15 @@ int Mandom_Init(MandomBlackbox_t *bb,
     return 0;
 }
 
-void Mandom_Reset(MandomBlackbox_t *bb)
+static int reset_box(MandomBlackbox_t *bb, int guarded, uint32_t generation)
 {
-    if (!bb) {
-        return;
-    }
+    if (!bb) return -1;
     MANDOM_ENTER_CRITICAL();
+    if (guarded && (bb->state != MANDOM_STATE_FROZEN || bb->generation != generation)) {
+        MANDOM_EXIT_CRITICAL();
+        return -1;
+    }
+    bb->generation = ++generation_counter;
     bb->write_idx       = 0u;
     bb->count           = 0u;
     bb->post_remaining  = 0u;
@@ -103,6 +114,17 @@ void Mandom_Reset(MandomBlackbox_t *bb)
     bb->trigger_reason  = (uint8_t)MANDOM_TRIG_NONE;
     bb->state           = MANDOM_STATE_RECORDING;
     MANDOM_EXIT_CRITICAL();
+    return 0;
+}
+
+void Mandom_Reset(MandomBlackbox_t *bb)
+{
+    (void)reset_box(bb, 0, 0u);
+}
+
+int Mandom_ResetFrozen(MandomBlackbox_t *bb, uint32_t generation)
+{
+    return reset_box(bb, 1, generation);
 }
 
 void Mandom_Trigger(MandomBlackbox_t *bb, MandomTriggerReason_t reason)

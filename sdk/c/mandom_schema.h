@@ -79,6 +79,7 @@ typedef struct {
     uint32_t              post_frames_cfg;                  /**< 触发后补录帧数 */
     uint32_t              post_remaining;                   /**< 剩余补录帧数 */
     uint32_t              trigger_abs_pos;                  /**< 触发绝对序号 */
+    uint32_t              generation;   /**< 本地采集代次，不写入文件 */
     uint32_t              total_pushed;                     /**< 累计写入帧数 */
     uint16_t              sample_rate_hz;                   /**< 采样频率 */
     uint8_t               robot_type;                       /**< 动力学模板类型 */
@@ -138,6 +139,7 @@ int MandomSchema_PushAndTrigger(MandomSchemaBox_t *sb,
  * @brief 触发异常冻结（指向最近一次已写入帧，保留首次触发原因）
  */
 void MandomSchema_Trigger(MandomSchemaBox_t *sb, MandomTriggerReason_t reason);
+int MandomSchema_ResetFrozen(MandomSchemaBox_t *sb, uint32_t generation);
 void MandomSchema_Reset(MandomSchemaBox_t *sb);
 
 static inline int MandomSchema_IsFrozen(const MandomSchemaBox_t *sb)

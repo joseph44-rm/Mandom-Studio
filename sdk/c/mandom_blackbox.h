@@ -201,6 +201,7 @@ typedef struct {
     uint32_t              post_frames_cfg; /**< 触发后继续补录的帧数 */
     uint32_t              post_remaining;  /**< 触发后剩余待补录帧数 */
     uint32_t              trigger_abs_pos; /**< 触发瞬间累计写入序号 */
+    uint32_t              generation;   /**< 本地采集代次，不写入文件 */
     uint32_t              total_pushed;    /**< 自解锁以来累计推入帧数 */
     uint16_t              sample_rate_hz;  /**< 采样率 Hz */
     uint8_t               robot_type;      /**< 车型模板 */
@@ -256,6 +257,7 @@ void Mandom_Trigger(MandomBlackbox_t *bb, MandomTriggerReason_t reason);
 /**
  * @brief 解锁并清空黑匣子，重新开始环形录制
  */
+int Mandom_ResetFrozen(MandomBlackbox_t *bb, uint32_t generation);
 void Mandom_Reset(MandomBlackbox_t *bb);
 
 /**

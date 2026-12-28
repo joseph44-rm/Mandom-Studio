@@ -68,6 +68,26 @@ static void make_ctrl_pkt(uint8_t out[18], uint8_t msg_type, uint16_t sid, uint1
     out[17] = (uint8_t)((crc >> 8) & 0xFFu);
 }
 
+static void make_final(uint8_t ctrl[18], const MandomExporter_t *exp, uint32_t digest)
+{
+    make_ctrl_pkt(ctrl, MANDOM_MSG_ACK, exp->session_id, 0xFFFFu);
+    ctrl[5] = (uint8_t)(MANDOM_PKT_FLAG_HAS_DIGEST | ((digest >> 16) << 3));
+    ctrl[10] = (uint8_t)exp->total_packets;
+    ctrl[11] = (uint8_t)(exp->total_packets >> 8);
+    ctrl[14] = (uint8_t)digest;
+    ctrl[15] = (uint8_t)(digest >> 8);
+    uint16_t crc = Mandom_CRC16(ctrl, 16u);
+    ctrl[16] = (uint8_t)crc;
+    ctrl[17] = (uint8_t)(crc >> 8);
+}
+
+static MandomTxStatus_t immediate(const uint8_t *data, size_t len, void *ctx)
+{
+    (void)data; (void)len;
+    MandomExport_OnTxComplete((MandomExporter_t *)ctx, 0u);
+    return MANDOM_TX_OK;
+}
+
 int main(void)
 {
     /* 1. 准备已冻结的 V1 黑匣子 + 1 条 pre_step Checkpoint */
@@ -95,6 +115,10 @@ int main(void)
 
     static uint8_t tx_buf[MANDOM_PKT_OVERHEAD + 128u];
     MandomExporter_t exp;
+    assert(MandomExport_Init(&exp, tx_buf, sizeof(tx_buf), immediate, &exp, NULL) == 0);
+    assert(MandomExport_StartV1(&exp, &bb, NULL, 0, 0) == 0);
+    assert(MandomExport_Poll(&exp, 0) == MANDOM_EXP_WAIT_ACK && !exp.tx_hw_pending);
+    MandomExport_Abort(&exp);
     MockTx_t mock;
     memset(&mock, 0, sizeof(mock));
     MandomExportConfig_t cfg = MandomExport_DefaultConfig();
@@ -206,10 +230,16 @@ int main(void)
                 assert(MandomExport_ResetV1IfConfirmed(&exp, &bb) == -1);
                 /* 再发整包校验确认 ACK(0xFFFF) 才允许进入 DONE！ */
                 make_ctrl_pkt(ctrl, MANDOM_MSG_ACK, exp.session_id, 0xFFFFu);
+                assert(MandomExport_OnRxPacket(&exp, ctrl, sizeof(ctrl), t + 3u) == 0);
+                make_final(ctrl, &exp, exp.stream_digest21 ^ 1u);
+                assert(MandomExport_OnRxPacket(&exp, ctrl, sizeof(ctrl), t + 3u) == 0);
+                assert(!MandomExport_CanReset(&exp));
+                make_final(ctrl, &exp, exp.stream_digest21);
                 assert(MandomExport_OnRxPacket(&exp, ctrl, sizeof(ctrl), t + 3u) == 1);
             } else {
                 uint16_t ack_seq = (exp.cur_seq + 1u >= exp.total_packets) ? 0xFFFFu : exp.cur_seq;
-                make_ctrl_pkt(ctrl, MANDOM_MSG_ACK, exp.session_id, ack_seq);
+                if (ack_seq == 0xFFFFu) make_final(ctrl, &exp, exp.stream_digest21);
+            else make_ctrl_pkt(ctrl, MANDOM_MSG_ACK, exp.session_id, ack_seq);
                 MandomExport_OnRxPacket(&exp, ctrl, sizeof(ctrl), t + 2u);
             }
         }
@@ -219,7 +249,16 @@ int main(void)
     assert(last_normal_ack_tested == 1);
     fclose(dump_v1);
     assert(MandomExport_CanReset(&exp) == 1);
+    MandomBlackbox_t other = bb;
+    assert(MandomExport_ResetV1IfConfirmed(&exp, &other) == -1 && other.count == 6u);
+    MandomExporter_t stale = exp;
     assert(MandomExport_ResetV1IfConfirmed(&exp, &bb) == 0);
+    assert(MandomExport_StartV1(&exp, &bb, NULL, 0, 0) < 0);
+    MandomFrame_t fresh = {0};
+    Mandom_PushAndTrigger(&bb, &fresh, MANDOM_FAULT_USER_MARK, MANDOM_TRIG_MANUAL);
+    assert(!MandomExport_CanReset(&stale));
+    assert(MandomExport_ResetV1IfConfirmed(&stale, &bb) < 0 && bb.count == 1);
+    Mandom_Reset(&bb);
     assert(Mandom_IsFrozen(&bb) == 0 && bb.count == 0u);
 
     /* 4. 顺带验证 V2 可靠导出与 Reset 保护 */
@@ -246,7 +285,8 @@ int main(void)
         if (MandomExport_Poll(&exp, t) == MANDOM_EXP_TX_IN_FLIGHT) {
             MandomExport_OnTxComplete(&exp, t + 1u);
             uint16_t ack_seq = (exp.cur_seq + 1u >= exp.total_packets) ? 0xFFFFu : exp.cur_seq;
-            make_ctrl_pkt(ctrl, MANDOM_MSG_ACK, exp.session_id, ack_seq);
+            if (ack_seq == 0xFFFFu) make_final(ctrl, &exp, exp.stream_digest21);
+            else make_ctrl_pkt(ctrl, MANDOM_MSG_ACK, exp.session_id, ack_seq);
             MandomExport_OnRxPacket(&exp, ctrl, sizeof(ctrl), t + 2u);
         }
         t += 5u;

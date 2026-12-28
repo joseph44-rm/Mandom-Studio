@@ -112,7 +112,7 @@ typedef struct {
     void                  *user_ctx;
     MandomExportConfig_t   cfg;
 
-    MandomExportState_t    state;
+    volatile MandomExportState_t state;
     uint16_t               session_id;
     uint16_t               cur_seq;
     uint16_t               total_packets;
@@ -122,16 +122,17 @@ typedef struct {
     uint32_t               next_try_ms;
     uint32_t               busy_start_ms;  /**< 持续 BUSY 起始时间，0 表示当前未处于 BUSY */
     uint8_t                busy_active;
-    uint8_t                tx_hw_pending;  /**< 1=硬件仍可能占有 tx_buf，未收到完成/错误回调前严禁覆写 */
+    volatile uint8_t       tx_hw_pending;  /**< 1=硬件仍可能占有 tx_buf，未收到完成/错误回调前严禁覆写 */
 
     /* 预计算的整包快照元数据（确保导出期间即使外部并发也使用一致快照） */
+    uint32_t               snap_generation;
     uint32_t               snap_count;
     uint32_t               snap_cap;
     uint32_t               snap_write_idx;
     uint32_t               snap_trig_idx;
     uint8_t                snap_trig_reason;
     uint16_t               stream_crc;       /**< 整个 .mandom 主体流的 CRC16 */
-    uint32_t               stream_digest21;  /**< 覆盖主体 + MCKP 全字节流的 21-bit FNV-1a 摘要 */
+    uint32_t               stream_digest21;  /**< 覆盖主体 + MCKP 全字节流的 21-bit CRC32 折叠 摘要 */
     uint32_t               main_bytes;       /**< Header + [Desc] + Frames + 4B Footer */
     uint32_t               ckpt_bytes;       /**< 可选 MCKP 块总字节数 */
     uint8_t                rewind_count;     /**< 因 PC 端缺少前置包退回重传的次数（受 max_retries 限制） */
@@ -198,7 +199,11 @@ void MandomExport_Abort(MandomExporter_t *exp);
  */
 static inline int MandomExport_CanReset(const MandomExporter_t *exp)
 {
-    return (exp && exp->state == MANDOM_EXP_DONE) ? 1 : 0;
+    if (!exp || exp->state != MANDOM_EXP_DONE || exp->tx_hw_pending) return 0;
+    if (exp->src_type == MANDOM_SRC_V1)
+        return Mandom_IsFrozen(exp->bb_v1) && exp->bb_v1->generation == exp->snap_generation;
+    return exp->src_type == MANDOM_SRC_V2 && MandomSchema_IsFrozen(exp->sb_v2) &&
+           exp->sb_v2->generation == exp->snap_generation;
 }
 
 /**
