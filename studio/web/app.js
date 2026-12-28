@@ -215,11 +215,79 @@
     });
   }
 
+  let datasetVersion = 0;
+  const jobs = new Map();
+
+  function analysisAvailable() {
+    return state.sampleId && state.meta?.binding_verified !== false && state.appInfo?.compiler?.available !== false;
+  }
+
+  function refreshActions() {
+    const blocked = !analysisAvailable();
+    $("btn-run-sim").disabled = blocked || jobs.has("simulate");
+    $("btn-run-sim").textContent = jobs.has("simulate") ? "正在编译并推演…" : "⏪ 开始时间倒流推演（Mandom）";
+    $("btn-verify-replay").disabled = blocked || jobs.has("verify_replay");
+    $("btn-verify-replay").textContent = jobs.has("verify_replay") ? "校验中…" : "🔍 自检";
+    $("btn-exec-sweep").disabled = blocked || jobs.has("sweep") || state.simMode === "shadow";
+    for (const id of ["btn-open-sweep", "btn-load-fixed", "btn-load-buggy"]) $(id).disabled = blocked;
+    $("cancel-analysis").classList.toggle("hidden", jobs.size === 0);
+    $("cancel-sweep").classList.toggle("hidden", !jobs.has("sweep"));
+  }
+
+  function cancelJob(kind) {
+    const id = jobs.get(kind);
+    if (!id) return;
+    jobs.delete(kind);
+    fetch("/api/cancel", { method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({job_id: id}) }).catch(() => {});
+    refreshActions();
+  }
+
+  function invalidateAnalysis() {
+    for (const kind of [...jobs.keys()]) cancelJob(kind);
+    state.simResult = null;
+    $("consistency-card").classList.add("hidden");
+    $("compile-error").classList.add("hidden");
+    $("compile-status").textContent = analysisAvailable() ? "输入已更新，等待计算" : "仅查看原始数据";
+    $("sweep-results").replaceChildren();
+    $("sweep-status").textContent = "";
+    refreshActions();
+    resetVerdict();
+    renderAll();
+  }
+
+  async function calculate(kind) {
+    if (!analysisAvailable()) return null;
+    cancelJob(kind);
+    const id = crypto.randomUUID();
+    jobs.set(kind, id);
+    refreshActions();
+    try {
+      const res = await fetch("/api/" + kind, {
+        method: "POST", headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({job_id: id, sample_id: state.sampleId, mode: state.simMode,
+          fork_index: state.forkIdx, start_index: state.forkIdx, params: state.params,
+          code: $("code-editor").value, use_checkpoint: $("chk-use-checkpoint").checked,
+          scope: $("sel-replay-scope").value}),
+      });
+      const data = await res.json();
+      return jobs.get(kind) === id ? data : null;
+    } catch (err) {
+      return jobs.get(kind) === id ? {ok: false, error: err.message} : null;
+    } finally {
+      if (jobs.get(kind) === id) jobs.delete(kind);
+      refreshActions();
+    }
+  }
+
   async function loadSample(id) {
+    const version = ++datasetVersion;
+    invalidateAnalysis();
     state.playing = false;
     updatePlayBtn();
     const res = await fetch(`/api/sample?id=${encodeURIComponent(id)}`);
     const data = await res.json();
+    if (version !== datasetVersion) return;
     if (!data.ok) {
       alert("加载样本失败：" + data.error);
       return;
@@ -231,9 +299,11 @@
     state.sampleId = data.sample_id;
     state.header = data.header;
     state.meta = data.meta;
-    for (const id of ["btn-verify-replay", "btn-run-sim", "btn-open-sweep", "btn-exec-sweep", "btn-load-fixed", "btn-load-buggy"]) {
-      $(id).disabled = data.meta.binding_verified === false;
-    }
+    state.hoverIdx = -1;
+    state.playing = false;
+    updatePlayBtn();
+    state.customModel.config.channel = "measure";
+    refreshModelChannelOptions();
     state.frames = data.frames || [];
     state.events = data.events || [];
     state.code = data.code || "";
@@ -277,8 +347,7 @@
 
     buildParamSliders();
     renderEventChips();
-    resetVerdict();
-    renderAll();
+    invalidateAnalysis();
   }
 
   function buildCustomChannelPills(channels) {
@@ -306,6 +375,7 @@
     const vc = $("verdict-card");
     vc.className = "verdict-card";
     vc.innerHTML = `<div class="verdict-text">已定位推荐分叉点 <strong>${frameTimeStr(state.forkIdx)}</strong>。可先点击【✨ 填入参考修复参数】或直接修改 C 代码后推演。</div>`;
+    if (!analysisAvailable()) vc.textContent = state.meta?.binding_warning || "当前可查看波形。运行控制器需要 GCC 或 Clang。";
     $("metrics-grid").innerHTML = "";
   }
 
@@ -354,6 +424,7 @@
       input.addEventListener("input", () => {
         const num = parseFloat(input.value);
         setParamVal(item.key, num);
+        invalidateAnalysis();
         wrap.querySelector(`#val-${item.key}`).textContent = num;
       });
       box.appendChild(wrap);
@@ -470,24 +541,34 @@
     document.querySelectorAll('input[name="sim-mode"]').forEach((r) => {
       r.addEventListener("change", (e) => {
         state.simMode = e.target.value;
-        $("sweep-results").replaceChildren();
-        $("sweep-status").textContent = "";
-        $("btn-exec-sweep").disabled = state.simMode === "shadow" || state.meta?.binding_verified === false;
+        invalidateAnalysis();
       });
     });
 
+    $("cancel-analysis").addEventListener("click", () => {
+      invalidateAnalysis();
+      $("compile-status").textContent = "已取消计算";
+    });
+    $("cancel-sweep").addEventListener("click", () => {
+      cancelJob("sweep");
+      $("sweep-status").textContent = "已取消扫描";
+    });
+    $("code-editor").addEventListener("input", invalidateAnalysis);
+    for (const id of ["chk-use-checkpoint", "sel-replay-scope"]) $(id).addEventListener("change", invalidateAnalysis);
     $("btn-run-sim").addEventListener("click", runSimulation);
     $("btn-verify-replay").addEventListener("click", runConsistencyCheck);
     $("btn-load-buggy").addEventListener("click", () => {
       if (!state.meta) return;
       state.params = structuredClone(state.meta.buggy_params);
       syncSliders();
+      invalidateAnalysis();
       runSimulation();
     });
     $("btn-load-fixed").addEventListener("click", () => {
       if (!state.meta) return;
       state.params = structuredClone(state.meta.fixed_params);
       syncSliders();
+      invalidateAnalysis();
       runSimulation();
     });
 
@@ -503,7 +584,7 @@
     });
     $("btn-set-fork").addEventListener("click", () => {
       state.forkIdx = Math.max(0, Math.min(state.frames.length - 2, Math.round(state.playIdx)));
-      renderAll();
+      invalidateAnalysis();
     });
 
     // 键盘快捷键
@@ -531,6 +612,7 @@
         const end = ta.selectionEnd;
         ta.value = ta.value.substring(0, s) + "    " + ta.value.substring(end);
         ta.selectionStart = ta.selectionEnd = s + 4;
+        invalidateAnalysis();
       }
     });
 
@@ -693,6 +775,8 @@
   }
 
   async function handleUploadFile(file) {
+    const version = ++datasetVersion;
+    invalidateAnalysis();
     const buf = await file.arrayBuffer();
     const bytes = new Uint8Array(buf);
     let binary = "";
@@ -704,6 +788,7 @@
       body: JSON.stringify({ filename: file.name, content_b64: b64 }),
     });
     const data = await res.json();
+    if (version !== datasetVersion) return;
     if (!data.ok) {
       alert("导入失败：" + data.error);
       return;
@@ -717,27 +802,10 @@
   // ==========================================
   async function runSimulation() {
     if (!state.sampleId) return;
-    const btn = $("btn-run-sim");
-    btn.disabled = true;
-    btn.textContent = "⏳ 正在热编译并推演平行宇宙...";
     $("compile-error").classList.add("hidden");
-
     try {
-      const code = $("code-editor").value;
-      const res = await fetch("/api/simulate", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          sample_id: state.sampleId,
-          mode: state.simMode,
-          fork_index: state.forkIdx,
-          params: state.params,
-          code,
-          use_checkpoint: $("chk-use-checkpoint").checked,
-          scope: $("sel-replay-scope").value,
-        }),
-      });
-      const data = await res.json();
+      const data = await calculate("simulate");
+      if (!data) return;
       if (!data.ok) {
         $("compile-status").textContent = "编译/执行出错";
         const errBox = $("compile-error");
@@ -755,35 +823,17 @@
       renderAll();
     } catch (e) {
       alert("推演请求失败：" + e.message);
-    } finally {
-      btn.disabled = false;
-      btn.textContent = "⏪ 开始时间倒流推演（Mandom）";
     }
   }
 
   async function runConsistencyCheck() {
     if (!state.sampleId) return;
-    const btn = $("btn-verify-replay");
-    btn.disabled = true;
-    btn.textContent = "校验中...";
     const card = $("consistency-card");
     card.className = "verdict-card";
     card.classList.remove("hidden");
     try {
-      const startIdx = Math.max(0, Math.round(state.forkIdx));
-      const res = await fetch("/api/verify_replay", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          sample_id: state.sampleId,
-          start_index: startIdx,
-          params: state.params,
-          code: $("code-editor").value,
-          use_checkpoint: $("chk-use-checkpoint").checked,
-          scope: $("sel-replay-scope").value,
-        }),
-      });
-      const data = await res.json();
+      const data = await calculate("verify_replay");
+      if (!data) return;
       if (!data.ok) {
         card.className = "verdict-card warn";
         card.innerHTML = `<div class="verdict-text">一致性校验失败：${data.error}</div>`;
@@ -825,9 +875,6 @@
     } catch (e) {
       card.className = "verdict-card warn";
       card.innerHTML = `<div class="verdict-text">请求失败：${e.message}</div>`;
-    } finally {
-      btn.disabled = false;
-      btn.textContent = "🔍 自检";
     }
   }
 
@@ -890,20 +937,8 @@
     }
     $("sweep-results").replaceChildren();
     $("sweep-status").textContent = "正在平行宇宙中批量评估多组参数...";
-    const res = await fetch("/api/sweep", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        sample_id: state.sampleId,
-        mode: state.simMode,
-        fork_index: state.forkIdx,
-        params: state.params,
-        code: $("code-editor").value,
-        use_checkpoint: $("chk-use-checkpoint").checked,
-        scope: $("sel-replay-scope").value,
-      }),
-    });
-    const data = await res.json();
+    const data = await calculate("sweep");
+    if (!data) return;
     if (!data.ok) {
       $("sweep-status").textContent = "扫描失败：" + data.error;
       return;
@@ -934,6 +969,7 @@
         state.params.kp = parseFloat(b.dataset.kp);
         state.params.kd = parseFloat(b.dataset.kd);
         syncSliders();
+        invalidateAnalysis();
         $("sweep-modal").classList.add("hidden");
         runSimulation();
       });
@@ -1680,6 +1716,8 @@
   }
 
   async function openCapturedFile(filename) {
+    const version = ++datasetVersion;
+    invalidateAnalysis();
     try {
       const res = await fetch("/api/capture/open", {
         method: "POST",
@@ -1687,6 +1725,7 @@
         body: JSON.stringify({ filename }),
       });
       const data = await res.json();
+      if (version !== datasetVersion) return;
       if (!data.ok) {
         alert("打开黑匣子失败：" + (data.error || "未知错误"));
         return;
@@ -1735,13 +1774,15 @@
     $("cap-pkts").textContent = `${data.received_packets || 0} / ${data.total_packets || 0}`;
     const bytes = Number(data.bytes_rx || 0);
     $("cap-bytes").textContent = bytes >= 1024 ? `${(bytes / 1024).toFixed(1)} KB` : `${bytes} B`;
-    $("cap-nacks").textContent = String(data.nack_count || 0);
+    $("cap-nacks").textContent = String(data.nack_count || 0) + " · 失步恢复 " + (data.resyncs || 0);
 
     $("btn-cap-save-pending").classList.toggle("hidden", !data.has_unsaved_buffer);
 
     const errBox = $("cap-error");
     if (data.last_error && (data.status === "error" || data.status === "pending_save")) {
-      errBox.textContent = data.last_error;
+      const recovery = data.has_unsaved_buffer ? "内存中仍有副本，请在退出前保存。"
+        : "请核对文件列表，保留设备上的冻结记录，排除故障后重新导出。";
+      errBox.textContent = data.last_error + " " + recovery;
       errBox.classList.remove("hidden");
     } else if (!data.last_error) {
       errBox.classList.add("hidden");

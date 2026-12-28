@@ -272,6 +272,7 @@
                 ⏪ 开始时间倒流推演（Mandom）
               </button>
 
+              <button id="cancel-analysis" class="btn btn-secondary hidden">取消当前计算</button>
               <div class="ckpt-row">
                 <label class="ckpt-toggle" title="启用后会优先从起点之前的最近 pre_step MCKP 状态快照恢复并预热过渡帧">
                   <input type="checkbox" id="chk-use-checkpoint" checked />
@@ -581,6 +582,7 @@
       <div class="modal-body">
         <div class="sweep-action-row">
           <button id="btn-exec-sweep" class="btn btn-run-gold">开始扫描当前样本参数</button>
+          <button id="cancel-sweep" class="btn btn-secondary hidden">取消扫描</button>
           <span id="sweep-status" class="muted-text"></span>
         </div>
         <div id="sweep-results" class="sweep-results"></div>
