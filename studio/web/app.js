@@ -237,6 +237,9 @@
     state.sampleId = data.sample_id;
     state.header = data.header;
     state.meta = data.meta;
+    for (const id of ["btn-verify-replay", "btn-run-sim", "btn-open-sweep", "btn-exec-sweep", "btn-load-fixed", "btn-load-buggy"]) {
+      $(id).disabled = data.meta.binding_verified === false;
+    }
     state.frames = data.frames || [];
     state.events = data.events || [];
     state.code = data.code || "";
@@ -1004,14 +1007,14 @@
     const f = state.frames[idx];
     const s = state.simResult && state.simResult.series;
     const simM = s ? s.measure[idx] : null;
-    const p24 = (f.p24v & 0x02) ? "正常" : "底盘断电!";
+    const p24 = f.p24v == null ? "未记录" : (f.p24v & 0x02) ? "正常" : "底盘断电!";
     $("telemetry-bar").innerHTML = `
       <span>t=<strong>${(f.t / 1000).toFixed(3)}s</strong></span>
-      <span>目标 <strong>${f.target.toFixed(2)}</strong></span>
-      <span class="t-red">真实 ${f.measure.toFixed(2)}</span>
+      <span>目标 <strong>${f.target?.toFixed(2) ?? "—"}</strong></span>
+      <span class="t-red">真实 ${f.measure?.toFixed(2) ?? "—"}</span>
       ${simM !== null ? `<span class="t-green">推演 ${simM.toFixed(2)}</span>` : ""}
-      <span>输出 <strong>${Math.round(f.cmd_out)}</strong></span>
-      <span>缓冲 <strong>${f.buf_j.toFixed(1)}J</strong></span>
+      <span>输出 <strong>${f.cmd_out == null ? "—" : Math.round(f.cmd_out)}</strong></span>
+      <span>缓冲 <strong>${f.buf_j?.toFixed(1) ?? "—"}J</strong></span>
       <span class="t-gold">分叉 ${frameTimeStr(state.forkIdx)}</span>
       <span class="${(f.p24v & 0x02) ? "" : "t-red"}">24V:${p24}</span>
     `;
@@ -1063,6 +1066,10 @@
       return;
     }
 
+    if (f.measure == null || f.target == null || (rtype === 2 && f.p24v == null)) {
+      $("hud-overlay").textContent = "缺少机构映射，请查看原始通道";
+      return;
+    }
     // 绘制地面透视网格
     ctx.strokeStyle = "rgba(56, 189, 248, 0.10)";
     ctx.lineWidth = 1;
@@ -1201,7 +1208,7 @@
         ctx.stroke();
       }
       ctx.restore();
-      $("hud-overlay").innerHTML = `<span>实时功率:${f.p_act.toFixed(1)}W / ${f.p_lim}W</span><span>缓冲:${f.buf_j.toFixed(1)}J</span>`;
+      $("hud-overlay").innerHTML = `<span>实时功率:${f.p_act?.toFixed(1) ?? "—"}W / ${f.p_lim}W</span><span>缓冲:${f.buf_j?.toFixed(1) ?? "—"}J</span>`;
     } else {
       // 达妙 DM4310 关节 MIT 连杆摆动可视化
       ctx.save();
@@ -1237,7 +1244,7 @@
       ctx.arc(0, 0, 10, 0, Math.PI * 2);
       ctx.fill();
       ctx.restore();
-      $("hud-overlay").innerHTML = `<span>关节角:${f.measure.toFixed(2)} rad</span><span>角速度:${f.rate.toFixed(1)} rad/s</span>`;
+      $("hud-overlay").innerHTML = `<span>关节角:${f.measure?.toFixed(2) ?? "—"} rad</span><span>角速度:${f.rate?.toFixed(1) ?? "—"} rad/s</span>`;
     }
   }
 
@@ -1315,6 +1322,7 @@
     for (const sr of series) {
       for (let i = 0; i < sr.data.length; i += 2) {
         const v = sr.data[i];
+        if (!Number.isFinite(v)) continue;
         if (v < minV) minV = v;
         if (v > maxV) maxV = v;
       }
@@ -1365,6 +1373,7 @@
       ctx.strokeStyle = sr.color;
       ctx.lineWidth = sr.lw || 1.6;
       if (sr.dash) ctx.setLineDash(sr.dash);
+      if (!sr.data.some(Number.isFinite)) { ctx.restore(); continue; }
       ctx.beginPath();
       for (let i = 0; i < sr.data.length; i += stride) {
         const x = toX(i), y = toY(sr.data[i]);
@@ -1418,7 +1427,7 @@
     const series = getScopeSeries();
     const lines = [`<strong>t = ${(state.frames[idx].t / 1000).toFixed(3)}s</strong>`];
     for (const s of series) {
-      lines.push(`<span style="color:${s.color}">■</span> ${s.name}: ${s.data[idx].toFixed(2)}`);
+      lines.push(`<span style="color:${s.color}">■</span> ${s.name}: ${s.data[idx]?.toFixed(2) ?? "未记录"}`);
     }
     tip.innerHTML = lines.join("<br />");
     tip.classList.remove("hidden");
@@ -1471,6 +1480,7 @@
         if (v < mn) mn = v;
         if (v > mx) mx = v;
       }
+      if (getter(state.frames[0]) == null) return;
       if (Math.abs(mx - mn) < 1e-4) { mn -= 1; mx += 1; }
       ctx.strokeStyle = color;
       ctx.lineWidth = 1.2;

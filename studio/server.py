@@ -22,6 +22,7 @@ STUDIO_DIR = Path(__file__).resolve().parent
 if str(STUDIO_DIR) not in sys.path:
     sys.path.insert(0, str(STUDIO_DIR))
 
+from sim_engine import missing_inputs
 from blackbox_codec import (
     MandomFrame,
     MandomHeader,
@@ -68,10 +69,16 @@ def _build_upload_payload(filename: str, raw: bytes) -> Dict[str, Any]:
     is_bound = matched_sid is not None
     binding_mode = "content_sha256" if is_bound else "unbound_view_only"
     warn_prefix = "" if is_bound else "⚠️【未绑定算法/参数基线】该文件尚未绑定工程配置（SHA256 未匹配已知基线），当前默认进入数据查看模式；请先确认控制代码、通道映射与参数快照后再进行验证！"
+    if is_bound:
+        for frame in frms:
+            frame.has_pipeline = frame.custom_values is None
+    missing = missing_inputs(frms)
+    if missing:
+        warn_prefix = "仅查看原始数据。缺少或无法唯一确定通道 " + "、".join(missing)
     meta = {
         "id": uid,
         "filename": filename,
-        "matched_sample_id": fallback_id,
+        "matched_sample_id": matched_sid,
         "content_sha256": raw_sha[:16],
         "binding_mode": binding_mode,
         "title": f"已导入: {hdr.scene_name or filename}",
@@ -89,7 +96,7 @@ def _build_upload_payload(filename: str, raw: bytes) -> Dict[str, Any]:
         "sweep_ranges": base_meta["sweep_ranges"],
     }
     UPLOAD_CACHE[uid] = (hdr, frms, meta)
-    events = extract_events(frms, hdr.trigger_index)
+    events = extract_events(frms, hdr.trigger_index if hdr.trigger_reason else -1)
     return {
         "ok": True,
         "sample_id": uid,
@@ -728,7 +735,7 @@ class MandomHandler(BaseHTTPRequestHandler):
             if path == "/api/sample":
                 sid = (qs.get("id") or ["gimbal_crash"])[0]
                 hdr, frms, meta, code = _load_dataset(sid)
-                events = extract_events(frms, hdr.trigger_index)
+                events = extract_events(frms, hdr.trigger_index if hdr.trigger_reason else -1)
                 self._send_json(200, {
                     "ok": True,
                     "sample_id": sid,
@@ -801,9 +808,16 @@ class MandomHandler(BaseHTTPRequestHandler):
                 self._send_json(200, _build_upload_payload(filename, raw))
                 return
 
-            if path == "/api/simulate":
+            if path in ("/api/simulate", "/api/verify_replay", "/api/sweep"):
                 sid = str(body.get("sample_id", "gimbal_crash"))
                 hdr, frms, meta, default_code = _load_dataset(sid)
+                missing = missing_inputs(frms)
+                if missing or not meta.get("binding_verified", sid in SAMPLE_METADATA):
+                    reason = "缺少或无法唯一确定通道 " + "、".join(missing) if missing else "未绑定算法及参数基线"
+                    self._send_json(422, {"ok": False, "error": reason + "，仅可查看原始波形"})
+                    return
+
+            if path == "/api/simulate":
                 source_code = str(body.get("code") or default_code)
                 params = body.get("params") or meta["buggy_params"]
                 fork_index = int(body.get("fork_index", meta["recommended_fork"]))
@@ -838,8 +852,6 @@ class MandomHandler(BaseHTTPRequestHandler):
                 return
 
             if path == "/api/verify_replay":
-                sid = str(body.get("sample_id", "gimbal_crash"))
-                hdr, frms, meta, default_code = _load_dataset(sid)
                 source_code = str(body.get("code") or default_code)
                 params = body.get("params") or meta["buggy_params"]
                 start_index = int(body.get("start_index", 0))
@@ -869,8 +881,6 @@ class MandomHandler(BaseHTTPRequestHandler):
                 return
 
             if path == "/api/sweep":
-                sid = str(body.get("sample_id", "gimbal_crash"))
-                hdr, frms, meta, default_code = _load_dataset(sid)
                 source_code = str(body.get("code") or default_code)
                 params = body.get("params") or meta["fixed_params"]
                 fork_index = int(body.get("fork_index", meta["recommended_fork"]))

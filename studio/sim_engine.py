@@ -38,7 +38,7 @@ def _solve_linear_3x3(A: List[List[float]], b: List[float]) -> List[float] | Non
 
 def _actual_actuator_cmd(f: MandomFrame) -> float:
     """获取实际提交给执行器的指令：优先取分层记录槽 aux4，若旧日志未填写则兼容回退至 cmd_out。"""
-    if f.aux4 != 0.0 or f.aux3 != 0.0 or f.aux1 != 0.0 or f.aux2 != 0.0:
+    if f.has_pipeline:
         return f.aux4
     return f.cmd_out
 
@@ -959,6 +959,16 @@ def _prepare_controller_state(
     )
 
 
+def missing_inputs(frames):
+    if not frames:
+        return ["有效数据帧"]
+    roles = frames[0].valid_roles
+    if roles is None:
+        return []
+    return [name for role, name in enumerate(("目标", "反馈", "速度", "控制输出"), 1)
+            if role not in roles]
+
+
 def check_replay_consistency(
     frames: List[MandomFrame],
     sample_rate_hz: int,
@@ -981,6 +991,8 @@ def check_replay_consistency(
     n = len(frames)
     if n == 0:
         raise ValueError("空日志（0 帧），无法执行回放一致性自检")
+    if missing_inputs(frames):
+        raise ValueError("缺少或无法唯一确定通道 " + "、".join(missing_inputs(frames)))
     nominal_dt = 1.0 / max(1, sample_rate_hz)
     start_index = max(0, min(n - 1, int(start_index)))
     end_index = n if end_index is None else max(start_index + 1, min(n, int(end_index)))
@@ -1024,7 +1036,7 @@ def check_replay_consistency(
 
     for k in range(start_index, end_index):
         f = frames[k]
-        if f.aux1 != 0.0 or f.aux2 != 0.0 or f.aux3 != 0.0 or f.aux4 != 0.0:
+        if f.has_pipeline:
             has_pipeline_fields = True
             if abs(f.aux1 - f.aux2) > 1e-2:
                 clamped_frames += 1
@@ -1133,6 +1145,9 @@ def check_replay_consistency(
     return {
         "level": level,
         "numeric_replay_level": level,
+        "baseline_identity_verified": bool(prov["log_identity"]["binding_verified"]
+            and prov["baseline_code"]["matches_baseline"] and prov["params_identity"]["matches_baseline"]),
+        "recommendation_eligible": False,
         "evidence_kind": "baseline_replay_verification",
         "plant_confidence_note": "开环一致性通过仅说明原始控制器在已记录历史输入下可复现，不代表闭环动力学模型在撞击/打滑下绝对准确。",
         "explicit_state_only_note": "仅 MandomAlgoState_t（含 user_mem[8]）中显式保存的状态可从 MCKP 快照恢复；C 内部 static 变量、全局变量或未写入结构体的滤波器历史无法从快照恢复。",
@@ -1243,6 +1258,8 @@ def simulate_counterfactual(
     n = len(frames)
     if n == 0:
         raise ValueError("空日志（0 帧），无法执行回放或推演")
+    if missing_inputs(frames):
+        raise ValueError("缺少或无法唯一确定通道 " + "、".join(missing_inputs(frames)))
     if mode == "conditional_residual":
         mode = "closed_loop"
     if mode not in ("shadow", "closed_loop", "independent_rollout"):
@@ -1444,6 +1461,14 @@ def simulate_counterfactual(
     zero_state_warmup = state_info["source"] in ("cold_warmup_full", "cold_warmup_truncated", "missing_bridge_frames")
     prov = provenance if provenance is not None else build_provenance_info(frames, sample_rate_hz, candidate_params=params)
 
+    roles = frames[0].valid_roles
+    if roles is not None and robot_type != 2:
+        if 6 not in roles:
+            metrics.update(min_sim_buf_j=None, min_real_buf_j=None)
+            sim_buf_j = [None] * n
+        if 5 not in roles:
+            sim_power = [None] * n
+        sim_p24v = [None] * n
     return {
         "compile_ms": algo.compile_ms,
         "cache_hit": algo.cache_hit,

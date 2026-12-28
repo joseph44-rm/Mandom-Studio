@@ -210,6 +210,8 @@ class MandomFrame:
     aux3: float = 0.0
     aux4: float = 0.0
     custom_values: List[float] | None = None
+    valid_roles: frozenset[int] | None = None
+    has_pipeline: bool = False
 
     def to_tuple(self) -> tuple:
         return (
@@ -268,6 +270,16 @@ class MandomFrame:
             "ctrl_safe": round(self.aux3, 3),
             "actuator_cmd": round(self.aux4, 3),
         }
+        if not self.has_pipeline:
+            for key in ("ctrl_raw", "ctrl_clamped", "ctrl_safe", "actuator_cmd"):
+                d[key] = None
+        if self.valid_roles is not None:
+            for role, key in enumerate(("target", "measure", "rate", "cmd_out", "p_act", "buf_j"), 1):
+                if role not in self.valid_roles:
+                    d[key] = None
+            for key in ("p", "i", "d", "rpm", "cur", "angle_raw", "temp", "p24v", "p_lim",
+                        "heat", "heat_lim", "v_tgt", "v_age", "v_ok", "mode", "aux0"):
+                d[key] = None
         if self.custom_values is not None:
             d["ch"] = [round(v, 4) for v in self.custom_values]
         return d
@@ -476,10 +488,20 @@ def decode_mandom(data: bytes) -> tuple[MandomHeader, List[MandomFrame]]:
                 color_idx=cidx,
             ))
 
-        role_map: Dict[int, int] = {}
+        # 同角色多轴不能按表顺序猜。压力等自定义观测仍通过 ch 原样提供。
+        role_map = {}
+        ambiguous = set()
         for i, c in enumerate(channels):
-            if c.role not in role_map:
-                role_map[c.role] = i
+            if c.role == 6 and c.unit.strip().lower() != "j":
+                continue
+            if c.role == 5 and c.unit.strip().lower() != "w":
+                continue
+            if c.role in role_map:
+                ambiguous.add(c.role)
+            role_map[c.role] = i
+        for role in ambiguous:
+            del role_map[role]
+        valid_roles = frozenset(role_map)
 
         sample_fmt = struct.Struct(f"<I{ch_count}f" + ("H" if has_fault else ""))
         frames: List[MandomFrame] = []
@@ -491,14 +513,14 @@ def decode_mandom(data: bytes) -> tuple[MandomHeader, List[MandomFrame]]:
             flt = vals[1 + ch_count] if has_fault else 0
             frames.append(MandomFrame(
                 timestamp_us=ts,
-                target=ch_vals[role_map[1]] if 1 in role_map else (ch_vals[0] if ch_vals else 0.0),
-                measure=ch_vals[role_map[2]] if 2 in role_map else (ch_vals[1] if len(ch_vals) > 1 else 0.0),
+                target=ch_vals[role_map[1]] if 1 in role_map else 0.0,
+                measure=ch_vals[role_map[2]] if 2 in role_map else 0.0,
                 rate=ch_vals[role_map[3]] if 3 in role_map else 0.0,
                 cmd_out=ch_vals[role_map[4]] if 4 in role_map else 0.0,
                 ref_power_actual=ch_vals[role_map[5]] if 5 in role_map else 0.0,
-                ref_buffer_energy=ch_vals[role_map[6]] if 6 in role_map else 60.0,
+                ref_buffer_energy=ch_vals[role_map[6]] if 6 in role_map else 0.0,
                 fault_flags=flt,
-                custom_values=ch_vals,
+                custom_values=ch_vals, valid_roles=valid_roles,
             ))
 
         scene_name = raw_name.split(b"\x00", 1)[0].decode("utf-8", errors="replace")
@@ -579,7 +601,12 @@ def extract_events(frames: List[MandomFrame], trigger_index: int) -> List[Dict[s
 
 
 def load_mandom_file(path: Path) -> tuple[MandomHeader, List[MandomFrame]]:
-    return decode_mandom(path.read_bytes())
+    hdr, frames = decode_mandom(path.read_bytes())
+    if path.resolve().parent == Path(__file__).resolve().parents[1] / "samples" and path.name in {
+            "chassis_power_sample.mandom", "dm4310_mit_sample.mandom", "gimbal_crash_sample.mandom"}:
+        for frame in frames:
+            frame.has_pipeline = frame.custom_values is None
+    return hdr, frames
 
 
 def save_mandom_file(path: Path, header: MandomHeader, frames: List[MandomFrame]) -> int:

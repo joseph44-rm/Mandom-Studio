@@ -51,5 +51,33 @@ class OfflineTests(unittest.TestCase):
                 mgr.stop()
 
 
+    def test_observation_only(self):
+        channels = [MandomChannelDesc("temp", "C", 0, 0), MandomChannelDesc("temp2", "C", 0, 1),
+                    MandomChannelDesc("air", "MPa", 6, 2)]
+        raw = encode_mandom_v2(MandomHeader(1, 0, 1000, 100, 0, "temp"), channels,
+                               list(range(0, 100000, 1000)), [[23, 23, .6]] * 100, [0]*100)
+        data = server._build_upload_payload("temp.mandom", raw)
+        self.assertFalse(data["events"])
+        self.assertIsNone(data["frames"][0]["buf_j"])
+        self.assertIsNone(data["frames"][0]["cmd_out"])
+        self.assertIsNone(data["frames"][0]["target"])
+        self.assertIsNone(data["frames"][0]["p"])
+        for action in ("verify_replay", "simulate", "sweep"):
+            status, obj = _post_json("/api/" + action, {"sample_id": data["sample_id"]})
+            self.assertEqual(status, 422)
+            self.assertFalse(obj["ok"])
+
+    def test_missing_vs_zero(self):
+        channels = [MandomChannelDesc(str(i), "", i, i) for i in (1, 2, 2, 4)]
+        channels += [MandomChannelDesc("air", "MPa", 6, 4), MandomChannelDesc("buf", "J", 6, 5)]
+        raw = encode_mandom_v2(MandomHeader(1, 0, 1000, 1, 0, "mix"), channels,
+                               [10], [[0, 11, 22, 0, .6, 25]], [0])
+        frame = server._build_upload_payload("mix.mandom", raw)["frames"][0]
+        self.assertEqual(frame["cmd_out"], 0)
+        self.assertIsNone(frame["measure"])
+        self.assertEqual(frame["buf_j"], 25)
+        self.assertEqual(frame["ch"][4], .6)
+
+
 if __name__ == "__main__":
     unittest.main()
