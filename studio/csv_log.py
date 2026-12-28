@@ -9,10 +9,10 @@ from statistics import median
 from blackbox_codec import MandomHeader, MandomFrame, MandomChannelDesc, MANDOM_V2_VERSION
 
 ROLE_NAMES = [
-    {"target", "ref", "setpoint", "目标", "目标值", "目标转速"},
-    {"feedback", "measure", "actual", "反馈", "反馈值", "实际转速"},
-    {"rate", "gyro", "velocity", "角速度", "速度"},
-    {"output", "cmd_out", "cmd", "控制输出", "输出", "输出电流"},
+    {"target", "ref", "setpoint", "目标", "目标值", "目标转速", "目标角度"},
+    {"feedback", "measure", "actual", "反馈", "反馈值", "实际转速", "实际角度"},
+    {"rate", "gyro", "velocity", "角速度", "速度", "实际角速度"},
+    {"output", "cmd_out", "cmd", "out", "控制输出", "输出", "输出电流", "实际力矩"},
 ]
 
 
@@ -77,6 +77,8 @@ def decode(raw, name, options):
     # 列名只是映射建议，看到波形不等于已确认工程输入。
     frames, timestamps = [], []
     origin = None
+    wrap_offset = 0
+    prev_raw_ts = None
     if not head:
         reader = table(raw)
     for row in reader:
@@ -92,9 +94,15 @@ def decode(raw, name, options):
                 value = Decimal(row[clock].strip()) * scale
                 if not value.is_finite():
                     raise ValueError
+                raw_ts = int(round(value))
+                if unit == "us" and prev_raw_ts is not None and (raw_ts - prev_raw_ts) < -(1 << 31) and 0 <= raw_ts < (1 << 32) and 0 <= prev_raw_ts < (1 << 32):
+                    # 自动展开 32 位微秒计数器自然溢出回绕
+                    wrap_offset += (1 << 32)
+                prev_raw_ts = raw_ts
+                unwrapped = value + wrap_offset
                 if origin is None:
-                    origin = value
-                ts = int(round(value-origin))
+                    origin = unwrapped
+                ts = int(round(unwrapped - origin))
             except (InvalidOperation, ValueError, OverflowError):
                 raise ValueError(f"第 {line} 行时间无效，请使用数值时间戳") from None
             if timestamps and ts <= timestamps[-1]:

@@ -862,11 +862,55 @@ html, body {
   background: var(--bg-canvas);
 }
 
+.scope-canvas-wrap {
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
 .canvas-wrap canvas {
   display: block;
   width: 100%;
   height: 100%;
 }
+
+/* 顶栏快速调试 / 深度分析切换 */
+.layout-toggle {
+  display: inline-flex;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 2px;
+  gap: 2px;
+}
+.lt-btn {
+  padding: 3px 8px;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--text-dim);
+  font-size: 11px;
+  font-family: var(--font-ui);
+  cursor: pointer;
+}
+.lt-btn:hover { color: var(--text); }
+.lt-btn.active {
+  background: var(--bg-elevated);
+  color: var(--text-strong);
+  font-weight: 500;
+}
+.show-3d-btn { display: none; }
+
+/* 快速调试模式：折叠 3D 与复杂推演区，示波器独占宽屏，右侧专心用快速 PID */
+#page-studio[data-layout="quick"] .workspace { grid-template-columns: 1fr 312px; }
+#page-studio[data-layout="quick"] .visual-row { grid-template-columns: 1fr; }
+#page-studio[data-layout="quick"] .panel-3d { display: none; }
+#page-studio[data-layout="quick"] .show-3d-btn { display: inline-flex; }
+#page-studio[data-layout="quick"] .sim-control-card { display: none; }
+#page-studio[data-layout="quick"] .inspector-tabs { display: none; }
+#page-studio[data-layout="quick"] #itab-params,
+#page-studio[data-layout="quick"] #itab-code { display: none !important; }
+#page-studio[data-layout="quick"] #itab-quickpid { display: flex !important; }
+.qpid-params input:disabled { opacity: 0.4; cursor: not-allowed; }
 
 .hud-overlay {
   position: absolute;

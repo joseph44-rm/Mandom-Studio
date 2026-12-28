@@ -768,8 +768,17 @@ class MandomHandler(BaseHTTPRequestHandler):
                 ram_bytes = frames * (4 + 4 * ch + 2) + 32
                 hint = (f"极简版静态 RAM ≈ {frames} 帧 × {6 + 4 * ch} B = {ram_bytes} B ({ram_bytes / 1024:.1f} KiB)，"
                         "无快照、无 DMA 状态机；只需复制 1 个 mandom_lite.h。")
-                vals = ", ".join(["target", "measure", "gyro", "out"][:ch] + [f"ch{i}" for i in range(4, ch)])
-                names_c = ", ".join([f'"{n}"' for n in (["target", "measure", "gyro", "out"][:ch] + [f"ch{i}" for i in range(4, ch)])])
+                names_list = ["target", "measure", "gyro", "out"][:ch] + [f"ch{i}" for i in range(4, ch)]
+                names_c = ", ".join(f'"{n}"' for n in names_list)
+                if ch <= 4:
+                    params_sig = ", ".join(f"float {n}" for n in names_list)
+                    vals_decl = f"    const float v[{ch}] = {{ {', '.join(names_list)} }};\n"
+                    push_call = "    g_bb_Push(now_us, v, trig_fault);\n"
+                else:
+                    # 超过 4 通道直接传数组，杜绝未声明的 ch4..ch15 变量
+                    params_sig = f"const float v[{ch}]"
+                    vals_decl = ""
+                    push_call = "    g_bb_Push(now_us, v, trig_fault);\n"
                 code = (
                     "/* 只需把 sdk/c/mandom_lite.h 这一个文件放进工程（不需要添加任何 .c 文件）\n"
                     f" * {hint}\n"
@@ -779,10 +788,10 @@ class MandomHandler(BaseHTTPRequestHandler):
                     f"/* 1) 定义静态黑匣子：名, 通道数, 总帧数({sec}s), 采样频率(Hz) */\n"
                     f"MANDOM_LITE_DEF(g_bb, {ch}, {frames}, {hz});\n\n"
                     "/* 2) 控制环末尾塞一行（trig_fault 非 0 时自动冻结，默认留前 80% + 后 20%） */\n"
-                    "void Control_Loop_Step(uint32_t now_us, float target, float measure, float gyro, float out, uint16_t trig_fault)\n"
+                    f"void Control_Loop_Step(uint32_t now_us, {params_sig}, uint16_t trig_fault)\n"
                     "{\n"
-                    f"    const float v[{ch}] = {{ {vals} }};\n"
-                    "    g_bb_Push(now_us, v, trig_fault);\n"
+                    f"{vals_decl}"
+                    f"{push_call}"
                     "}\n\n"
                     "/* 3) 停稳后单向导出（任选一种：CSV 直拖 Studio，或 V2 .mandom 带通道名） */\n"
                     "static int uart_write(const uint8_t *buf, size_t len, void *ctx)\n"

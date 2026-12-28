@@ -7,21 +7,27 @@ MANDOM_EXPORT 宏，只需写几行普通计算公式（如 err = target - measu
 
 from __future__ import annotations
 
-SIMPLE_PID_FORMULA = """/* 只需写核心控制公式（不用管结构体和指针）
+SIMPLE_PID_FORMULA = """/* 只需写核心控制公式（不用管结构体和指针；与「快速 PID」前馈和积分限幅公式完全一致）
  * 可用输入: dt target measure rate prev_measure power_limit power_actual buffer_energy motor_rpm vision_valid vision_age_ms ctrl_mode
  * 可用参数: kp ki kd kf max_out max_i aux[0..7]
- * 跨拍状态: integral prev_err prev_target filtered_target prev_d last_out mem[0..7]
+ * 跨拍状态: integral prev_err prev_target filtered_target prev_d last_out mem[0..7] tick
  * 写回输出: out p i d   内置函数: clamp(值, 限幅)（限幅 <= 0 表示不限幅）
  */
 double err = target - measure;
 double p_val = kp * err;
 
 integral += err * dt;
-double i_val = clamp(ki * integral, max_i);
+if (max_i > 0.0) {
+    integral = (fabs(ki) > 1e-9) ? clamp(integral, max_i / fabs(ki)) : 0.0;
+}
+double i_val = (max_i > 0.0) ? clamp(ki * integral, max_i) : (ki * integral);
 
 double d_val = -kd * rate;
-double total = clamp(p_val + i_val + d_val + kf * target, max_out);
+double ff_val = (tick > 0u) ? (kf * ((target - prev_target) / dt)) : 0.0;
+double total = clamp(p_val + i_val + d_val + ff_val, max_out);
 
+prev_err = err;
+prev_target = target;
 p = p_val;
 i = i_val;
 d = d_val;
@@ -29,6 +35,7 @@ out = total;
 """
 
 STANDARD_C_TEMPLATE = """#include "mandom_algo_api.h"
+#include <math.h>
 
 static double clamp_val(double v, double limit)
 {
@@ -48,9 +55,19 @@ MANDOM_EXPORT void Mandom_AlgoStep(const MandomAlgoInput_t *in,
     double p_term = param->kp * err;
 
     state->integral += err * dt;
-    double i_term = clamp_val(param->ki * state->integral, param->max_i);
+    if (param->max_i > 0.0) {
+        state->integral = (fabs(param->ki) > 1e-9)
+            ? clamp_val(state->integral, param->max_i / fabs(param->ki))
+            : 0.0;
+    }
+    double i_term = (param->max_i > 0.0)
+        ? clamp_val(param->ki * state->integral, param->max_i)
+        : (param->ki * state->integral);
     double d_term = -param->kd * in->rate;
-    double total = clamp_val(p_term + i_term + d_term + param->kf * in->target, param->max_out);
+    double ff_term = (state->tick > 0u)
+        ? (param->kf * ((in->target - state->prev_target) / dt))
+        : 0.0;
+    double total = clamp_val(p_term + i_term + d_term + ff_term, param->max_out);
 
     state->prev_err = err;
     state->prev_target = in->target;

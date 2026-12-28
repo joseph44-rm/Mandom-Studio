@@ -101,6 +101,17 @@ static inline int MandomLite_WriteAll(MandomLiteWriteFn_t w, void *ctx, const ui
     return w(buf, len, ctx);
 }
 
+static inline uint8_t MandomLite_MapFaultReason(uint16_t fault)
+{
+    if (fault & (1u << 5)) return 5u; /* 24V 供电切断 */
+    if (fault & (1u << 4)) return 4u; /* 缓冲能量不足 */
+    if (fault & (1u << 0)) return 2u; /* 过流 / 堵转 */
+    if (fault & (1u << 6)) return 3u; /* 陀螺仪 / 震荡异常 */
+    if (fault & ((1u << 2) | (1u << 3))) return 6u; /* 视觉丢帧或大阶跃 */
+    if (fault & (1u << 7)) return 1u; /* 手动触发 */
+    return fault ? 2u : 0u;
+}
+
 /**
  * 声明一个静态极简黑匣子实例。
  * 示例：MANDOM_LITE_DEF(bb, 4, 3000, 1000);  // 4通道, 3000帧(3秒), 1000Hz
@@ -114,16 +125,18 @@ static inline int MandomLite_WriteAll(MandomLiteWriteFn_t w, void *ctx, const ui
     static uint32_t inst##_cnt = 0u; \
     static uint32_t inst##_post = 0u; \
     static uint32_t inst##_trig_pos = 0u; \
+    static uint8_t  inst##_trig_reason = 0u; \
     static uint8_t  inst##_state = 0u; /* 0=录制 1=补录 2=冻结 */ \
     \
     static inline void inst##_Reset(void) { \
         inst##_wr = 0u; inst##_cnt = 0u; inst##_post = 0u; \
-        inst##_trig_pos = 0u; inst##_state = 0u; \
+        inst##_trig_pos = 0u; inst##_trig_reason = 0u; inst##_state = 0u; \
     } \
     static inline int inst##_IsFrozen(void) { return inst##_state == 2u; } \
     static inline void inst##_Freeze(void) { \
         if (inst##_state == 0u && inst##_cnt > 0u) { \
             inst##_trig_pos = inst##_cnt - 1u; \
+            inst##_trig_reason = 1u; /* 手动冻结 */ \
             inst##_post = (cap_frames) / 5u; \
             inst##_state = (inst##_post == 0u) ? 2u : 1u; \
         } \
@@ -139,6 +152,7 @@ static inline int MandomLite_WriteAll(MandomLiteWriteFn_t w, void *ctx, const ui
         if (inst##_state == 0u && fault != 0u) { \
             inst##_post = (uint32_t)(cap_frames) / 5u; \
             inst##_trig_pos = (inst##_cnt > 0u) ? (inst##_cnt - 1u) : 0u; \
+            inst##_trig_reason = MandomLite_MapFaultReason(fault); \
             inst##_state = (inst##_post == 0u) ? 2u : 1u; \
         } else if (inst##_state == 1u) { \
             if (inst##_post > 0u) inst##_post--; \
@@ -149,7 +163,7 @@ static inline int MandomLite_WriteAll(MandomLiteWriteFn_t w, void *ctx, const ui
             } \
         } \
     } \
-    /* 导出标准 CSV（含 t_us 时间列，直接拖进 Mandom-Studio 即可看波） */ \
+    /* 导出标准 CSV（展开 uint32 微秒回绕为相对单调时间戳，可直接拖进 Mandom-Studio） */ \
     static inline int inst##_DumpCSV(MandomLiteWriteFn_t w, void *ctx, const char *const *names) { \
         if (!w || inst##_cnt == 0u) return -1; \
         char line[512]; \
@@ -165,9 +179,17 @@ static inline int MandomLite_WriteAll(MandomLiteWriteFn_t w, void *ctx, const ui
         line[pos++] = '\n'; \
         if (MandomLite_WriteAll(w, ctx, (const uint8_t *)line, (size_t)pos) != 0) return -1; \
         uint32_t oldest = (inst##_cnt < (uint32_t)(cap_frames)) ? 0u : inst##_wr; \
+        uint32_t prev_ts = inst##_ts[oldest]; \
+        uint64_t rel_us = 0u; \
         for (uint32_t n = 0u; n < inst##_cnt; ++n) { \
             uint32_t idx = (oldest + n) % (uint32_t)(cap_frames); \
-            pos = snprintf(line, sizeof(line), "%lu", (unsigned long)inst##_ts[idx]); \
+            uint32_t cur_ts = inst##_ts[idx]; \
+            if (n > 0u) { \
+                /* 无符号差值天然展开 uint32 回绕（约 71.5 分钟一次） */ \
+                rel_us += (uint64_t)(uint32_t)(cur_ts - prev_ts); \
+                prev_ts = cur_ts; \
+            } \
+            pos = snprintf(line, sizeof(line), "%llu", (unsigned long long)rel_us); \
             if (pos < 0) return -1; \
             for (uint32_t c = 0u; c < (uint32_t)(ch_count) && (size_t)pos < sizeof(line); ++c) { \
                 int k = snprintf(line + pos, sizeof(line) - (size_t)pos, ",%.6g", (double)inst##_val[idx][c]); \
@@ -180,7 +202,7 @@ static inline int MandomLite_WriteAll(MandomLiteWriteFn_t w, void *ctx, const ui
         } \
         return 0; \
     } \
-    /* 导出标准 .mandom V2 二进制（自带通道名/单位/故障标志/CRC16，无需 ACK 状态机） */ \
+    /* 导出标准 .mandom V2 二进制（自带通道名/单位/故障标志/真实触发原因/CRC16） */ \
     static inline int inst##_DumpV2(MandomLiteWriteFn_t w, void *ctx, const char *scene, \
                                     const char *const *names, const char *const *units, \
                                     const uint8_t *roles) { \
@@ -195,7 +217,7 @@ static inline int MandomLite_WriteAll(MandomLiteWriteFn_t w, void *ctx, const ui
         hdr.sample_rate_hz = (uint16_t)(sample_hz); \
         hdr.frame_count = inst##_cnt; \
         hdr.trigger_index = (inst##_trig_pos < inst##_cnt) ? inst##_trig_pos : 0u; \
-        hdr.trigger_reason = (inst##_state != 0u) ? 1u : 0u; \
+        hdr.trigger_reason = (inst##_state != 0u) ? (inst##_trig_reason ? inst##_trig_reason : 1u) : 0u; \
         MandomLite_CopyUtf8(hdr.scene_name, sizeof(hdr.scene_name), scene ? scene : "MandomLite"); \
         uint16_t crc = 0xFFFFu; \
         crc = MandomLite_CRC16Step(crc, (const uint8_t *)&hdr, sizeof(hdr)); \

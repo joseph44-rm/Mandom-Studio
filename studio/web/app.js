@@ -25,6 +25,7 @@
     activeCustomCh: [],
     scopeNormalize: false,
     scopeStack: false,
+    layoutMode: "full",
     quickPidResult: null,
     captureRunning: false,
     captureTimer: null,
@@ -449,10 +450,54 @@
 
     buildParamSliders();
     renderEventChips();
+    resetQuickPidUI();
+    populateQuickPidSelects();
+    // 未绑定的普通 CSV/VOFA+/观测日志默认进入「快速调试」宽屏布局；完整案例/工程进入「深度分析」
+    const autoQuick = !data.meta?.project && (data.meta?.is_csv || data.meta?.binding_verified === false);
+    setLayoutMode(autoQuick ? "quick" : "full");
+    invalidateAnalysis();
+  }
+
+  let qpidVersion = 0;
+
+  function setLayoutMode(mode) {
+    state.layoutMode = mode === "quick" ? "quick" : "full";
+    const studio = $("page-studio");
+    if (studio) studio.dataset.layout = state.layoutMode;
+    document.querySelectorAll("#layout-toggle .lt-btn").forEach((b) => {
+      b.classList.toggle("active", b.dataset.layout === state.layoutMode);
+    });
+    const sweepBtn = $("btn-open-sweep");
+    if (sweepBtn) sweepBtn.classList.toggle("hidden", state.layoutMode === "quick");
+    if (state.layoutMode === "quick") {
+      document.querySelectorAll(".itab-btn").forEach((b) => b.classList.toggle("active", b.dataset.itab === "quickpid"));
+      document.querySelectorAll(".itab-body").forEach((p) => p.classList.toggle("active", p.id === "itab-quickpid"));
+    }
+    requestAnimationFrame(() => renderAll());
+  }
+
+  function resetQuickPidUI(msg = "选择通道并点击「计算输出对比」，结果会直接叠画在示波器上。") {
+    qpidVersion++;
     state.quickPidResult = null;
     $("btn-qpid-clear")?.classList.add("hidden");
-    populateQuickPidSelects();
-    invalidateAnalysis();
+    const card = $("qpid-result");
+    if (card) {
+      card.className = "verdict-card";
+      card.textContent = msg;
+    }
+  }
+
+  function syncQuickPidMode() {
+    const isVel = $("qpid-mode")?.value === "velocity";
+    const ki = $("qpid-ki"), maxi = $("qpid-maxi");
+    if (ki) ki.disabled = isVel;
+    if (maxi) maxi.disabled = isVel;
+    const hint = $("qpid-mode-hint");
+    if (hint) {
+      hint.textContent = isVel
+        ? "速度式模式：仅启用 Kp / Kd / Kf 与总输出限幅（已禁用 Ki 与 max_i）"
+        : "位置式 PID：启用 Kp / Ki / Kd / Kf 与积分/总输出限幅";
+    }
   }
 
   function populateQuickPidSelects() {
@@ -476,21 +521,22 @@
       if (match) sel.value = match.v;
       else if (idx < 2 && opts[idx]) sel.value = opts[idx].v;
     });
-    const bp = state.meta?.buggy_params;
-    if (bp && !isCustom) {
-      $("qpid-kp").value = bp.kp ?? 1;
-      $("qpid-ki").value = bp.ki ?? 0;
-      $("qpid-kd").value = bp.kd ?? 0;
-      $("qpid-kf").value = bp.kf ?? 0;
-      $("qpid-maxout").value = bp.max_out ?? 0;
-      $("qpid-maxi").value = bp.max_i ?? 0;
-    }
-    $("qpid-result").className = "verdict-card";
-    $("qpid-result").textContent = "选择通道并点击「计算输出对比」，结果会直接叠画在示波器上。";
+    // 只有已绑定/内置样本才预填对应基线参数；新导入未绑定的 CSV/V2 必须重置默认参数，防止串用上一案例
+    const bp = (state.meta?.binding_verified || state.meta?.project) ? state.meta?.buggy_params : null;
+    $("qpid-kp").value = bp ? (bp.kp ?? 1) : 1;
+    $("qpid-ki").value = bp ? (bp.ki ?? 0) : 0;
+    $("qpid-kd").value = bp ? (bp.kd ?? 0) : 0;
+    $("qpid-kf").value = bp ? (bp.kf ?? 0) : 0;
+    $("qpid-maxout").value = bp ? (bp.max_out ?? 0) : 0;
+    $("qpid-maxi").value = bp ? (bp.max_i ?? 0) : 0;
+    syncQuickPidMode();
+    resetQuickPidUI();
   }
 
   async function runQuickPid(action = "run") {
     if (!state.sampleId || !state.frames.length) return;
+    const reqVer = ++qpidVersion;
+    const reqSid = state.sampleId;
     const mapping = {
       target: $("qpid-target").value,
       measure: $("qpid-measure").value,
@@ -499,17 +545,17 @@
     };
     const pidMode = $("qpid-mode").value;
     const body = {
-      sample_id: state.sampleId,
+      sample_id: reqSid,
       action,
       pid_mode: pidMode,
       mapping,
       params: {
         kp: Number($("qpid-kp").value || 0),
-        ki: Number($("qpid-ki").value || 0),
+        ki: pidMode === "velocity" ? 0 : Number($("qpid-ki").value || 0),
         kd: Number($("qpid-kd").value || 0),
         kf: Number($("qpid-kf").value || 0),
         max_out: Number($("qpid-maxout").value || 0),
-        max_i: Number($("qpid-maxi").value || 0),
+        max_i: pidMode === "velocity" ? 0 : Number($("qpid-maxi").value || 0),
       },
     };
     const card = $("qpid-result");
@@ -520,6 +566,8 @@
         body: JSON.stringify(body),
       });
       const data = await res.json();
+      // 丢弃过期异步响应（切换日志或重新发起计算后绝不污染当前结果）
+      if (reqVer !== qpidVersion || reqSid !== state.sampleId) return;
       if (!data.ok) throw new Error(data.error || "计算失败");
       if (action === "estimate") {
         const e = data.estimate;
@@ -545,6 +593,7 @@
         drawScope();
       }
     } catch (err) {
+      if (reqVer !== qpidVersion || reqSid !== state.sampleId) return;
       card.className = "verdict-card warn";
       card.textContent = err.message;
     }
@@ -780,11 +829,15 @@
     $("btn-verify-replay").addEventListener("click", runConsistencyCheck);
     $("btn-qpid-run").addEventListener("click", () => runQuickPid("run"));
     $("btn-qpid-est").addEventListener("click", () => runQuickPid("estimate"));
+    $("qpid-mode").addEventListener("change", syncQuickPidMode);
     $("btn-qpid-clear").addEventListener("click", () => {
-      state.quickPidResult = null;
-      $("btn-qpid-clear").classList.add("hidden");
+      resetQuickPidUI("已清除快速 PID 输出曲线。");
       drawScope();
     });
+    document.querySelectorAll("#layout-toggle .lt-btn").forEach((btn) => {
+      btn.addEventListener("click", () => setLayoutMode(btn.dataset.layout));
+    });
+    $("btn-show-3d").addEventListener("click", () => setLayoutMode("full"));
     $("scope-norm").addEventListener("click", () => {
       state.scopeNormalize = !state.scopeNormalize;
       if (state.scopeNormalize) state.scopeStack = false;
@@ -1116,6 +1169,7 @@
 
   async function handleUploadFile(file) {
     const version = ++datasetVersion;
+    resetQuickPidUI();
     invalidateAnalysis();
     if (file.name.toLowerCase().endsWith(".mandomproj")) {
       try { await openProject(file, () => version === datasetVersion); }
@@ -1742,16 +1796,41 @@
 
   function drawScope() {
     $("custom-ch-bar").classList.toggle("hidden", state.scopeView !== "custom");
-    const { ctx, w, h } = prepCanvas($("canvas-scope"));
+    const scopeCanvas = $("canvas-scope");
+    const wrap = $("scope-wrap");
+    const series = getScopeSeries();
+    // 32 通道分轨时自动撑高画布并启用纵向滚动，杜绝刻度重叠与底部通道被裁切
+    const padL = 56, padR = 16, padT = 14, padB = 24;
+    const laneGap = 4;
+    const minLaneH = 30;
+    const wrapH = wrap ? Math.max(120, Math.floor(wrap.clientHeight)) : 320;
+    if (state.scopeStack && series.length > 0) {
+      const neededH = padT + padB + series.length * minLaneH + (series.length - 1) * laneGap;
+      if (neededH > wrapH) {
+        scopeCanvas.style.height = neededH + "px";
+      } else {
+        scopeCanvas.style.height = "100%";
+      }
+    } else {
+      scopeCanvas.style.height = "100%";
+    }
+    const rectW = Math.max(10, Math.floor((wrap || scopeCanvas.parentElement).clientWidth));
+    const rectH = Math.max(10, Math.floor(scopeCanvas.clientHeight || wrapH));
+    const dpr = window.devicePixelRatio || 1;
+    if (scopeCanvas.width !== Math.floor(rectW * dpr) || scopeCanvas.height !== Math.floor(rectH * dpr)) {
+      scopeCanvas.width = Math.floor(rectW * dpr);
+      scopeCanvas.height = Math.floor(rectH * dpr);
+    }
+    const ctx = scopeCanvas.getContext("2d");
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const w = rectW, h = rectH;
     ctx.clearRect(0, 0, w, h);
     ctx.fillStyle = "#121214";
     ctx.fillRect(0, 0, w, h);
 
     if (!state.frames.length) return;
-    const padL = 52, padR = 16, padT = 14, padB = 24;
     const pw = w - padL - padR;
     const ph = h - padT - padB;
-    const series = getScopeSeries();
 
     const view = state.scopeWindow;
     showMeasurement(series);
@@ -1793,8 +1872,8 @@
     ctx.fillStyle = "#767680";
     ctx.textAlign = "right";
     if (state.scopeStack && series.length > 0) {
-      const gap = 4;
-      const lh = Math.max(12, (ph - gap * (series.length - 1)) / series.length);
+      const gap = laneGap;
+      const lh = Math.max(minLaneH, (ph - gap * (series.length - 1)) / series.length);
       series.forEach((sr, sIdx) => {
         const y0 = padT + sIdx * (lh + gap);
         ctx.strokeStyle = "#222227";
@@ -1802,8 +1881,12 @@
         const r = ranges[sIdx];
         ctx.fillStyle = sr.color;
         ctx.textAlign = "right";
-        ctx.fillText(Number.isFinite(r.mx) ? fmtTick(r.mx) : "—", padL - 6, y0 + 9);
-        ctx.fillText(Number.isFinite(r.mn) ? fmtTick(r.mn) : "—", padL - 6, y0 + lh - 2);
+        if (lh >= 24) {
+          ctx.fillText(Number.isFinite(r.mx) ? fmtTick(r.mx) : "—", padL - 6, y0 + 10);
+          ctx.fillText(Number.isFinite(r.mn) ? fmtTick(r.mn) : "—", padL - 6, y0 + lh - 3);
+        } else {
+          ctx.fillText(Number.isFinite(r.mx) ? fmtTick(r.mx) : "—", padL - 6, y0 + lh * 0.7);
+        }
       });
     } else {
       for (let g = 0; g <= 4; g++) {
@@ -1840,8 +1923,7 @@
     ctx.fillRect(fx, padT, w - padR - fx, ph);
 
     // 绘制折线（支持常规共轴 / 0~100% 归一化 / PlotJuggler 式多轨分栏）
-    const laneGap = 4;
-    const laneH = series.length > 0 ? Math.max(12, (ph - laneGap * (series.length - 1)) / series.length) : ph;
+    const laneH = series.length > 0 ? Math.max(minLaneH, (ph - laneGap * (series.length - 1)) / series.length) : ph;
     series.forEach((sr, sIdx) => {
       const r = ranges[sIdx];
       let yFn = toYShared;

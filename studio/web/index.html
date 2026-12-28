@@ -80,6 +80,10 @@
 
           <button id="project-edit" class="btn btn-secondary">绑定工程</button>
           <button id="project-save" class="btn btn-green-outline hidden" title="保存日志、工程基线和视图，不覆盖基线为试调参数">保存工程</button>
+          <div class="layout-toggle" id="layout-toggle" title="切换工作台布局">
+            <button type="button" class="lt-btn" data-layout="quick">快速调试</button>
+            <button type="button" class="lt-btn active" data-layout="full">深度分析</button>
+          </div>
           <button id="btn-open-sweep" class="btn btn-secondary">批量自动调参</button>
         </div>
 
@@ -171,7 +175,7 @@
       </section>
 
       <!-- 页面 2：时空调试台（核心工作区） -->
-      <section id="page-studio" class="app-page">
+      <section id="page-studio" class="app-page" data-layout="full">
         <div class="workspace">
           <main class="main-stage">
             <section class="visual-row">
@@ -208,6 +212,7 @@
                     <span class="lg red">真实</span>
                     <span class="lg green">推演</span>
                     <span class="lg gold">分叉点</span>
+                    <button type="button" id="btn-show-3d" class="btn btn-xs btn-secondary show-3d-btn">显示 3D / 推演</button>
                   </div>
                 </div>
                 <div class="scope-tools">
@@ -220,7 +225,7 @@
                   <output id="scope-reading"></output>
                 </div>
                 <div id="custom-ch-bar" class="custom-ch-bar hidden"></div>
-                <div class="canvas-wrap">
+                <div class="canvas-wrap scope-canvas-wrap" id="scope-wrap">
                   <canvas id="canvas-scope"></canvas>
                   <div id="scope-tooltip" class="scope-tooltip hidden"></div>
                 </div>
@@ -337,6 +342,7 @@
                   <label><span>速率（可选）</span><select id="qpid-rate" class="ctrl-input"></select></label>
                   <label style="grid-column:span 2;"><span>历史实际输出（用于算 RMSE 与估算）</span><select id="qpid-cmd" class="ctrl-input"></select></label>
                 </div>
+                <div id="qpid-mode-hint" class="muted-text" style="margin-bottom:6px;">位置式 PID：启用 Kp / Ki / Kd / Kf 与限幅</div>
                 <div class="qpid-params">
                   <label><span>Kp</span><input id="qpid-kp" type="number" step="any" value="1" class="ctrl-input" /></label>
                   <label><span>Ki</span><input id="qpid-ki" type="number" step="any" value="0" class="ctrl-input" /></label>
