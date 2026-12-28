@@ -1,6 +1,6 @@
 """复查 36e7786 的离线回归。不需要串口或硬件。"""
 import copy
-import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -11,7 +11,7 @@ sys.path.insert(0, str(ROOT / "studio"))
 import server
 import sim_engine as sim
 from blackbox_codec import MandomChannelDesc, MandomHeader, encode_mandom_v2
-from compiler_sandbox import compile_c_algo
+from compiler_sandbox import compile_c_algo, find_c_compiler
 from reliable_rx import MSG_ABORT, StreamDeframer, pack_stream_packets
 from serial_receiver import SerialCaptureManager
 from test_evidence_separation import _post_json
@@ -153,6 +153,70 @@ class OfflineTests(unittest.TestCase):
         for row in f:
             row.aux4 = row.cmd_out = 12
         self.assertFalse(sim.identify_plant(f, .001, 1, 2400)["identifiable"])
+
+
+    def test_generated_capture(self):
+        channels = [dict(name=f"通道{i}", role=i) for i in range(5)]
+        harness = r"""
+#include <assert.h>
+static uint32_t now;
+uint32_t MandomPort_GetMicros(void) { return now; }
+uint32_t MandomPort_GetMillis(void) { return now / 1000; }
+MandomTxStatus_t MandomPort_AsyncSend(const uint8_t *buf, size_t len, void *ctx) {
+    (void)buf; (void)len; (void)ctx; return MANDOM_TX_BUSY;
+}
+int main(void) {
+    MandomUserSignals_t sig = {0};
+    Mandom_UserInit();
+    for (unsigned i=0; i<1000; ++i) {
+        now = i*2000;
+        if (i==5) { sig.referee_status=1; sig.buffer_energy=60; sig.power_24v_mask=7; }
+        sig.manual_trig = i==750;
+        Mandom_UserTick(&sig);
+    }
+    assert(Mandom_IsFrozen(&g_blackbox));
+    assert(g_blackbox.trigger_reason==MANDOM_TRIG_MANUAL && g_blackbox.trigger_abs_pos==750);
+    Mandom_UserInit();
+    for (unsigned i=0; i<2000; ++i) {
+        now=i*1000;
+        Mandom_UserTick(&sig);
+    }
+    assert(g_blackbox.count==1000 && g_mandom_buf[999].timestamp_us==1998000);
+    Mandom_UserInit();
+    sig.buffer_energy=0; sig.referee_status=2;
+    Mandom_UserTick(&sig);
+    assert(g_blackbox.trigger_reason==MANDOM_TRIG_NONE);
+    sig.referee_status=1; now+=2000;
+    Mandom_UserTick(&sig);
+    assert(g_blackbox.trigger_reason==MANDOM_TRIG_POWER_BUFFER);
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory() as temp:
+            src, exe = Path(temp)/"test.c", Path(temp)/"test.exe"
+            sdk = ROOT/"sdk/c"
+            for v2, hz, sec, size in [(False, 500, 2, 106898), (True, 1000, 3, 94018), (True, 500, 5, 91258)]:
+                code = (server.generate_v2_snippet(channels, hz, sec, "测试") if v2
+                        else server.generate_stm32_snippet(2, hz, sec, "测试"))
+                self.assertIn(f"{size} B", code)
+                arrays = (["g_mandom_v2_buf", "g_v2_ckpts", "g_v2_ckpts_export", "g_v2_tx_buf"] if v2
+                          else ["g_mandom_buf", "g_ckpts", "g_ckpts_export", "g_tx_buf"])
+                expr = "+".join(f"sizeof({x})" for x in arrays)
+                code += f"\ntypedef char check_size[({expr} == {size}) ? 1 : -1];\n"
+                v2_main = harness.split("int main")[0] + r"""
+int main(void) {
+    MandomV2Signals_t sig = {0};
+    Mandom_V2_UserInit();
+    for (unsigned i=0; i<100; ++i) { now=i*1000; Mandom_V2_UserTick(&sig); }
+    assert(g_schema_box.count == EXPECTED);
+    return 0;
+}
+"""
+                src.write_text(code + (v2_main.replace("EXPECTED", str(hz//10)) if v2 else harness),
+                               encoding="utf8")
+                subprocess.run([find_c_compiler(), "-std=c99", "-Wall", "-Wextra", "-Werror", f"-I{sdk}",
+                                str(src), *map(str, sdk.glob("*.c")), "-o", str(exe), "-lm"], check=True)
+                subprocess.run([str(exe)], check=True, timeout=10)
 
 
 if __name__ == "__main__":

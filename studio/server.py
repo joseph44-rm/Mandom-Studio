@@ -152,15 +152,38 @@ def _dedupe_channel_names(channels: List[Dict[str, Any]]) -> List[str]:
     return names
 
 
+def _budget(hz, sec, channels=None):
+    if hz <= 0 or hz > 65535 or sec <= 0:
+        raise ValueError("请检查采样频率与窗口长度")
+    v2 = channels is not None
+    size = 6 + 4 * min(32, channels or 3) if v2 else 96
+    count = max(100, min(12000, hz * sec)) if v2 else max(200, min(10000, hz * sec))
+    period = max(1, hz // 20)
+    cap = max(4, (count + period - 1) // period + 2)
+    total = count * size + 2 * cap * 128 + 146
+    hint = (f"{count} 帧 × {size} B + 两组快照 × {cap} × 128 B + TX 146 B"
+            f" = {total} B ({total/1024:.1f} KiB)，未计控制对象、栈和其他模块。")
+    if total > 100 * 1024:
+        hint += " 超过 100 KiB，建议缩短窗口或降低记录频率。"
+    return dict(frame_bytes=size, total_frames=count, ckpt_period=period, ckpt_cap=cap,
+                ram_bytes=total, ram_kb=round(total/1024, 1), ram_hint=hint)
+
+
+def _sample_guard(hz, prefix, reason):
+    # 用无符号差值处理微秒计数器回绕，紧急触发不受抽样间隔限制。
+    return (f"    const uint32_t period = {round(1e6 / hz)}u;\n"
+            f"    if ({prefix}tick_div && {reason} == MANDOM_TRIG_NONE &&\n"
+            f"        (uint32_t)(ts_us - {prefix}last_us) < period - period / 8u) return;\n"
+            f"    {prefix}last_us = ts_us;\n")
+
+
 def generate_stm32_snippet(robot_type: int, sample_rate_hz: int, window_sec: int, scene_name: str) -> str:
     """生成可直接编译接入 STM32 工程的完整 V1.0 C99 模板（含零开销开关、窗口同步 Checkpoint 与可靠异步导出）。"""
     safe_scene = _sanitize_utf8_c(scene_name, 40)
-    total_frames = max(200, min(10000, sample_rate_hz * window_sec))
+    budget = _budget(sample_rate_hz, window_sec)
+    total_frames, frame_bytes = budget["total_frames"], budget["frame_bytes"]
+    ckpt_period, ckpt_cap = budget["ckpt_period"], budget["ckpt_cap"]
     post_frames = max(50, total_frames // 5)
-    ckpt_period = max(1, sample_rate_hz // 20)  # 默认每 50ms 采集一次 pre_step Checkpoint
-    ckpt_cap = max(4, (total_frames + ckpt_period - 1) // ckpt_period + 2)
-    ram_kb = round((total_frames * 96) / 1024.0, 1)
-    ckpt_kb = round((ckpt_cap * 128) / 1024.0, 1)
     tx_bytes = 18 + 128
     type_enum = {
         1: "MANDOM_ROBOT_GIMBAL_1AXIS",
@@ -179,11 +202,11 @@ def generate_stm32_snippet(robot_type: int, sample_rate_hz: int, window_sec: int
             "    }"
         ),
         2: (
-            "if (frm.ref_buffer_energy < 15.0f) {\n"
+            "if (sig->referee_status == 1u && frm.ref_buffer_energy < 15.0f) {\n"
             "        frm.fault_flags |= MANDOM_FAULT_BUFFER_LOW;\n"
             "        if (trig_reason == MANDOM_TRIG_NONE) trig_reason = MANDOM_TRIG_POWER_BUFFER;\n"
             "    }\n"
-            "    if ((frm.power_24v_mask & 0x02u) == 0u) {\n"
+            "    if (sig->referee_status == 1u && (frm.power_24v_mask & 0x02u) == 0u) {\n"
             "        frm.fault_flags |= MANDOM_FAULT_24V_OFF;\n"
             "        if (trig_reason == MANDOM_TRIG_NONE) trig_reason = MANDOM_TRIG_POWER_CUTOFF;\n"
             "    }"
@@ -202,14 +225,11 @@ def generate_stm32_snippet(robot_type: int, sample_rate_hz: int, window_sec: int
         "    }",
     )
 
-    ram_warning = ""
-    if ram_kb + ckpt_kb > 100.0:
-        ram_warning = f" * ⚠️ 注意：总计约 {ram_kb + ckpt_kb:.1f} KB，STM32F407（C板）建议改用 250Hz×2s 或正式赛设置 -DMANDOM_ENABLE=0。\n"
-
     return (
         f"/* 自动生成：Mandom-Studio V1.0 STM32 完整 C99 接入模板（可直接通过 GCC / Keil AC6 编译）\n"
-        f" * 静态内存预算：环形缓冲 {ram_kb} KB + Checkpoint {ckpt_kb} KB + TX缓冲 {tx_bytes} B\n"
-        f"{ram_warning}"
+        f" * 静态内存预算 {budget['ram_hint']}\n"
+        f" * 记录频率 {sample_rate_hz} Hz。每个控制拍调用，过快调用会抽样，触发优先。\n"
+        f" * 逐拍复现要求控制与记录同频，漏拍或抽样时只能近似回放。\n"
         f" * 启用 -DMANDOM_ENABLE=0 时，所有静态缓冲区与采样逻辑会在编译期彻底移除（0 字节 RAM）。\n"
         f" */\n"
         f'#include "mandom_blackbox.h"\n'
@@ -230,6 +250,7 @@ def generate_stm32_snippet(robot_type: int, sample_rate_hz: int, window_sec: int
         f"    float power_limit, power_actual, buffer_energy;\n"
         f"    float vision_target;\n"
         f"    uint16_t vision_age_ms;\n"
+        f"    uint8_t referee_status; /* 0 未收到，1 新鲜有效，2 已过期。调用方按接收时间更新 */\n"
         f"    uint8_t vision_valid, power_24v_mask, state_mode, manual_trig;\n"
         f"    double integral, prev_err, prev_target, filtered_target, prev_d, last_out;\n"
         f"    double user_mem[8];\n"
@@ -247,6 +268,7 @@ def generate_stm32_snippet(robot_type: int, sample_rate_hz: int, window_sec: int
         f"static MandomFrame_t g_mandom_buf[{total_frames}u];\n"
         f"static MandomCheckpoint_t g_ckpts[{ckpt_cap}u];\n"
         f"static MandomCheckpoint_t g_ckpts_export[{ckpt_cap}u];\n"
+        f"static uint32_t g_last_us;\n"
         f"static uint32_t g_ckpt_write = 0u, g_ckpt_count = 0u, g_tick_div = 0u;\n"
         f"static uint8_t g_tx_buf[{tx_bytes}u];\n"
         f"static MandomBlackbox_t g_blackbox;\n"
@@ -294,7 +316,6 @@ def generate_stm32_snippet(robot_type: int, sample_rate_hz: int, window_sec: int
         f"void Mandom_UserTick(const MandomUserSignals_t *sig)\n{{\n"
         f"    if (!sig || Mandom_IsFrozen(&g_blackbox)) return;\n"
         f"    uint32_t ts_us = MandomPort_GetMicros();\n"
-        f"    if ((g_tick_div++ % {ckpt_period}u) == 0u) capture_checkpoint(sig, ts_us);\n\n"
         f"    MandomFrame_t frm;\n"
         f"    memset(&frm, 0, sizeof(frm));\n"
         f"    frm.timestamp_us      = ts_us;\n"
@@ -326,6 +347,8 @@ def generate_stm32_snippet(robot_type: int, sample_rate_hz: int, window_sec: int
         f"        frm.fault_flags |= MANDOM_FAULT_USER_MARK;\n"
         f"        if (trig_reason == MANDOM_TRIG_NONE) trig_reason = MANDOM_TRIG_MANUAL;\n"
         f"    }}\n"
+        + _sample_guard(sample_rate_hz, "g_", "trig_reason")
+        + f"    if ((g_tick_div++ % {ckpt_period}u) == 0u) capture_checkpoint(sig, ts_us);\n\n"
         f"    Mandom_PushAndTrigger(&g_blackbox, &frm, frm.fault_flags, trig_reason);\n"
         f"}}\n\n"
         f"void Mandom_UserBackgroundPoll(void)\n{{\n"
@@ -365,14 +388,10 @@ def generate_v2_snippet(channels: List[Dict[str, Any]], sample_rate_hz: int, win
         {"name": "output", "unit": "raw", "role": 4},
     ]
     ch_count = len(clean_chs)
-    frame_bytes = 4 + ch_count * 4 + 2
-    total_frames = max(100, min(12000, sample_rate_hz * window_sec))
+    budget = _budget(sample_rate_hz, window_sec, ch_count)
+    total_frames, frame_bytes = budget["total_frames"], budget["frame_bytes"]
+    ckpt_period, ckpt_cap = budget["ckpt_period"], budget["ckpt_cap"]
     post_frames = max(20, total_frames // 5)
-    ckpt_period = max(1, sample_rate_hz // 20)
-    ckpt_cap = max(4, (total_frames + ckpt_period - 1) // ckpt_period + 2)
-    ram_kb = round((total_frames * frame_bytes) / 1024.0, 1)
-    ckpt_kb = round((ckpt_cap * 128) / 1024.0, 1)
-    v1_kb = round((total_frames * 96) / 1024.0, 1)
     saved_pct = round((1.0 - frame_bytes / 96.0) * 100.0)
     role_enum_map = {
         0: "MANDOM_ROLE_GENERIC",
@@ -395,15 +414,12 @@ def generate_v2_snippet(channels: List[Dict[str, Any]], sample_rate_hz: int, win
             f'    {{ "{cname}", "{cunit}", (uint8_t){crole}, {idx % 8}u, {{0u}} }},'
         )
 
-    warn = ""
-    if ram_kb + ckpt_kb > 100.0:
-        warn = f" * ⚠️ 注意：总计约 {ram_kb + ckpt_kb:.1f} KB，STM32F407 建议降采样或缩短窗口。\n"
-
     return (
         f"/* 自动生成：Mandom V2.0 自描述自定义通道完整 C99 模板（兼容 GCC / Keil AC6 / 中文 UTF-8）\n"
         f" * 单帧仅 {frame_bytes} 字节（{ch_count} 通道，相比 V1.0 固定 96B {'节省' if saved_pct >= 0 else '增加'} {abs(saved_pct)}% RAM）\n"
-        f" * 静态内存预算：环形缓冲 {ram_kb} KB + Checkpoint {ckpt_kb} KB（V1.0 同窗口主缓冲需 {v1_kb} KB）\n"
-        f"{warn}"
+        f" * 静态内存预算 {budget['ram_hint']}\n"
+        f" * 记录频率 {sample_rate_hz} Hz。每个控制拍调用，过快调用会抽样，触发优先。\n"
+        f" * 逐拍复现要求控制与记录同频，漏拍或抽样时只能近似回放。\n"
         f" * 启用 -DMANDOM_ENABLE=0 时，所有静态缓冲区在编译期彻底移除（0 字节 RAM）。\n"
         f" */\n"
         f'#include "mandom_schema.h"\n'
@@ -436,6 +452,7 @@ def generate_v2_snippet(channels: List[Dict[str, Any]], sample_rate_hz: int, win
         f"static uint8_t g_mandom_v2_buf[{total_frames}u * MANDOM_V2_SAMPLE_BYTES({ch_count}u)];\n"
         f"static MandomCheckpoint_t g_v2_ckpts[{ckpt_cap}u];\n"
         f"static MandomCheckpoint_t g_v2_ckpts_export[{ckpt_cap}u];\n"
+        f"static uint32_t g_v2_last_us;\n"
         f"static uint32_t g_v2_ckpt_write = 0u, g_v2_ckpt_count = 0u, g_v2_tick_div = 0u;\n"
         f"static uint8_t g_v2_tx_buf[MANDOM_PKT_OVERHEAD + MANDOM_PKT_MAX_PAYLOAD];\n"
         f"static MandomSchemaBox_t g_schema_box;\n"
@@ -482,7 +499,11 @@ def generate_v2_snippet(channels: List[Dict[str, Any]], sample_rate_hz: int, win
         f"void Mandom_V2_UserTick(const MandomV2Signals_t *sig)\n{{\n"
         f"    if (!sig || MandomSchema_IsFrozen(&g_schema_box)) return;\n"
         f"    uint32_t ts_us = MandomPort_GetMicros();\n"
-        f"    if ((g_v2_tick_div++ % {ckpt_period}u) == 0u) {{\n"
+        f"    uint16_t fault = sig->fault_flags;\n"
+        f"    if (sig->manual_trig) fault |= MANDOM_FAULT_USER_MARK;\n"
+        f"    MandomTriggerReason_t trig_reason = map_fault_to_reason(fault, sig->manual_trig);\n"
+        + _sample_guard(sample_rate_hz, "g_v2_", "trig_reason")
+        + f"    if ((g_v2_tick_div++ % {ckpt_period}u) == 0u) {{\n"
         f"        MandomCheckpoint_t ck;\n"
         f"        memset(&ck, 0, sizeof(ck));\n"
         f"        ck.magic[0] = MANDOM_CKPT_MAGIC_0; ck.magic[1] = MANDOM_CKPT_MAGIC_1;\n"
@@ -496,9 +517,6 @@ def generate_v2_snippet(channels: List[Dict[str, Any]], sample_rate_hz: int, win
         f"        g_v2_ckpt_write = (g_v2_ckpt_write + 1u) % {ckpt_cap}u;\n"
         f"        if (g_v2_ckpt_count < {ckpt_cap}u) g_v2_ckpt_count++;\n"
         f"    }}\n"
-        f"    uint16_t fault = sig->fault_flags;\n"
-        f"    if (sig->manual_trig) fault |= MANDOM_FAULT_USER_MARK;\n"
-        f"    MandomTriggerReason_t trig_reason = map_fault_to_reason(fault, sig->manual_trig);\n"
         f"    MandomSchema_PushAndTrigger(&g_schema_box, ts_us, sig->values, fault, trig_reason);\n"
         f"}}\n\n"
         f"void Mandom_V2_BackgroundPoll(void)\n{{\n"
@@ -754,6 +772,7 @@ class MandomHandler(BaseHTTPRequestHandler):
                 name = (qs.get("name") or ["步兵云台Yaw-1号车"])[0]
                 self._send_json(200, {
                     "ok": True,
+                    **_budget(hz, sec),
                     "code": generate_stm32_snippet(rtype, hz, sec, name),
                 })
                 return
@@ -919,11 +938,9 @@ class MandomHandler(BaseHTTPRequestHandler):
                 sec = int(body.get("sec", 5))
                 name = str(body.get("name", "自定义机构黑匣子"))
                 code = generate_v2_snippet(channels, hz, sec, name)
-                frame_bytes = 4 + max(1, min(32, len(channels))) * 4 + 2
                 self._send_json(200, {
                     "ok": True,
-                    "frame_bytes": frame_bytes,
-                    "ram_kb": round((hz * sec * frame_bytes) / 1024.0, 1),
+                    **_budget(hz, sec, len(channels)),
                     "code": code,
                 })
                 return
