@@ -171,6 +171,7 @@ class MandomHeader:
             "scene_name": self.scene_name,
             "channels": ch_list,
             "checkpoint_count": len(ck_list),
+            "checkpoint_times_us": [c.timestamp_us for c in ck_list],
             "checkpoint_times_ms": [round(c.timestamp_us / 1000.0, 2) for c in ck_list],
         }
 
@@ -242,6 +243,7 @@ class MandomFrame:
 
     def to_compact_dict(self) -> Dict[str, Any]:
         d = {
+            "timestamp_us": self.timestamp_us,
             "t": round(self.timestamp_us / 1000.0, 2),
             "target": round(self.target, 4),
             "measure": round(self.measure, 4),

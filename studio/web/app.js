@@ -305,12 +305,15 @@
     state.customModel.config.channel = "measure";
     refreshModelChannelOptions();
     state.frames = data.frames || [];
-    state.events = data.events || [];
+    state.axis = createTimeAxis(state.frames, data.header.sample_rate_hz, data.header.checkpoint_times_us);
+    state.frames.forEach((f, i) => { f.t = state.axis.times[i]; });
+    state.events = (data.events || []).map(ev => ({...ev, t_ms: state.axis.times[ev.index]}));
     state.code = data.code || "";
     state.params = structuredClone(data.meta.buggy_params || {});
     state.simResult = null;
     state.forkIdx = Math.max(0, Math.min(state.frames.length - 2, data.meta.recommended_fork || 0));
     state.playIdx = state.forkIdx;
+    state.playTime = state.axis.times[state.playIdx] || 0;
 
     $("sample-select").value = state.samples.some((s) => s.id === data.sample_id) ? data.sample_id : "";
     $("scene-title").textContent = data.meta.title;
@@ -637,7 +640,7 @@
       const padL = 52, padR = 16;
       const ratio = (e.clientX - rect.left - padL) / Math.max(1, rect.width - padL - padR);
       if (ratio >= 0 && ratio <= 1) {
-        state.hoverIdx = Math.round(ratio * (state.frames.length - 1));
+        state.hoverIdx = state.axis.nearest(ratio);
         updateTooltip(e.clientX - rect.left, e.clientY - rect.top);
       } else {
         state.hoverIdx = -1;
@@ -655,7 +658,8 @@
       const rect = sc.getBoundingClientRect();
       const padL = 52, padR = 16;
       const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left - padL) / Math.max(1, rect.width - padL - padR)));
-      state.playIdx = Math.round(ratio * (state.frames.length - 1));
+      state.playIdx = state.axis.nearest(ratio);
+      state.playTime = state.axis.times[state.playIdx];
       renderAll();
     });
 
@@ -758,6 +762,7 @@
     state.playing = false;
     updatePlayBtn();
     state.playIdx = Math.max(0, Math.min(state.frames.length - 1, Math.round(state.playIdx) + delta));
+    state.playTime = state.axis.times[state.playIdx];
     renderAll();
   }
 
@@ -770,7 +775,8 @@
     const rect = canvas.getBoundingClientRect();
     const padL = 68, padR = 14;
     const ratio = Math.max(0, Math.min(1, (clientX - rect.left - padL) / Math.max(1, rect.width - padL - padR)));
-    state.playIdx = Math.round(ratio * (state.frames.length - 1));
+    state.playIdx = state.axis.nearest(ratio);
+    state.playTime = state.axis.times[state.playIdx];
     renderAll();
   }
 
@@ -820,6 +826,7 @@
       renderMetrics(data.result);
       // 自动跳到分叉点并播放一段对比，直观感受“时间倒流”
       state.playIdx = state.forkIdx;
+      state.playTime = state.axis.times[state.playIdx] || 0;
       renderAll();
     } catch (e) {
       alert("推演请求失败：" + e.message);
@@ -843,7 +850,7 @@
       const si = r.state_info;
       const cls = r.level === "pass" ? "good" : (r.level === "warn" ? "caution" : "warn");
       const icon = r.level === "pass" ? "✅" : (r.level === "warn" ? "⚠️" : "❌");
-      const ckText = si.checkpoint_t_ms !== null ? `${(si.checkpoint_t_ms / 1000).toFixed(3)}s` : "无";
+      const ckText = si.checkpoint_index != null ? frameTimeStr(si.checkpoint_index) : "无";
       const ps = r.pipeline_summary || {};
       const pipeText = ps.has_pipeline_fields
         ? ` · 限幅${ps.clamped_frames}帧 / 限功率${ps.power_limited_frames}帧 / 安全保护${ps.safety_cutoff_frames}帧`
@@ -860,7 +867,7 @@
       const paramMatchTxt = paramId.matches_baseline === null ? "未绑定" : (paramId.matches_baseline ? "一致" : `已改(${(paramId.changed_keys || []).join(",")})`);
       const div = r.first_divergence;
       const divTxt = div
-        ? `第 #${div.index} 帧 (${div.timestamp_ms}ms，记录 ${div.logged_cmd} vs 重放 ${div.replayed_cmd}，差 ${div.abs_err})`
+        ? `第 #${div.index} 帧 (${frameTimeStr(div.index)}，记录 ${div.logged_cmd} vs 重放 ${div.replayed_cmd}，差 ${div.abs_err})`
         : "无（全程在容差内）";
       card.innerHTML = `
         <div class="verdict-text">
@@ -994,6 +1001,7 @@
         state.playing = false;
         updatePlayBtn();
         state.playIdx = ev.index;
+        state.playTime = ev.t_ms;
         renderAll();
       });
       box.appendChild(el);
@@ -1009,9 +1017,8 @@
     state.lastRaf = ts;
 
     if (state.playing && state.frames.length > 0) {
-      const sr = (state.header && state.header.sample_rate_hz) || 1000;
-      const step = (dtMs / 1000) * sr * state.speed;
-      state.playIdx += step;
+      state.playTime = Math.min(state.axis.duration, state.playTime + dtMs * state.speed);
+      state.playIdx = state.axis.at(state.playTime);
       if (state.playIdx >= state.frames.length - 1) {
         state.playIdx = state.frames.length - 1;
         state.playing = false;
@@ -1362,21 +1369,23 @@
 
     let minV = Infinity, maxV = -Infinity;
     for (const sr of series) {
-      for (let i = 0; i < sr.data.length; i += 2) {
+      for (let i = 0; i < sr.data.length; i++) {
         const v = sr.data[i];
         if (!Number.isFinite(v)) continue;
         if (v < minV) minV = v;
         if (v > maxV) maxV = v;
       }
     }
-    if (!Number.isFinite(minV) || Math.abs(maxV - minV) < 1e-4) {
+    if (!Number.isFinite(minV)) {
       minV = -1; maxV = 1;
+    } else if (Math.abs(maxV - minV) < 1e-4) {
+      minV -= 1; maxV += 1;
     } else {
       const margin = (maxV - minV) * 0.1;
       minV -= margin; maxV += margin;
     }
 
-    const toX = (i) => padL + (i / Math.max(1, state.frames.length - 1)) * pw;
+    const toX = (i) => padL + state.axis.ratio(i) * pw;
     const toY = (v) => padT + (1 - (v - minV) / (maxV - minV)) * ph;
 
     // 网格与 Y 轴刻度
@@ -1409,7 +1418,6 @@
     ctx.fillRect(fx, padT, w - padR - fx, ph);
 
     // 绘制折线
-    const stride = Math.max(1, Math.floor(state.frames.length / Math.max(300, pw * 1.5)));
     for (const sr of series) {
       ctx.save();
       ctx.strokeStyle = sr.color;
@@ -1417,13 +1425,11 @@
       if (sr.dash) ctx.setLineDash(sr.dash);
       if (!sr.data.some(Number.isFinite)) { ctx.restore(); continue; }
       ctx.beginPath();
-      for (let i = 0; i < sr.data.length; i += stride) {
+      state.axis.trace(sr.data, pw, (i, move) => {
         const x = toX(i), y = toY(sr.data[i]);
-        if (i === 0) ctx.moveTo(x, y);
+        if (move) ctx.moveTo(x, y);
         else ctx.lineTo(x, y);
-      }
-      const last = sr.data.length - 1;
-      ctx.lineTo(toX(last), toY(sr.data[last]));
+      });
       ctx.stroke();
       ctx.restore();
     }
@@ -1490,7 +1496,7 @@
     const padL = 68, padR = 14;
     const pw = w - padL - padR;
     const n = state.frames.length;
-    const toX = (i) => padL + (i / Math.max(1, n - 1)) * pw;
+    const toX = (i) => padL + state.axis.ratio(i) * pw;
 
     const tracks = [
       { label: "跟踪响应", y: 8, h: 24, color: "rgba(56,189,248,0.12)" },
@@ -1514,25 +1520,25 @@
     }
 
     // 缩略曲线绘制
-    const stride = Math.max(1, Math.floor(n / pw));
     const drawMiniLine = (y, th, getter, color) => {
+      const values = state.frames.map(getter);
       let mn = Infinity, mx = -Infinity;
-      for (let i = 0; i < n; i += stride) {
-        const v = getter(state.frames[i]);
+      for (const v of values) {
+        if (!Number.isFinite(v)) continue;
         if (v < mn) mn = v;
         if (v > mx) mx = v;
       }
-      if (getter(state.frames[0]) == null) return;
+      if (!Number.isFinite(mn)) return;
       if (Math.abs(mx - mn) < 1e-4) { mn -= 1; mx += 1; }
       ctx.strokeStyle = color;
       ctx.lineWidth = 1.2;
       ctx.beginPath();
-      for (let i = 0; i < n; i += stride) {
+      state.axis.trace(values, pw, (i, move) => {
         const x = toX(i);
-        const yy = y + th - 2 - ((getter(state.frames[i]) - mn) / (mx - mn)) * (th - 4);
-        if (i === 0) ctx.moveTo(x, yy);
+        const yy = y + th - 2 - ((values[i] - mn) / (mx - mn)) * (th - 4);
+        if (move) ctx.moveTo(x, yy);
         else ctx.lineTo(x, yy);
-      }
+      });
       ctx.stroke();
     };
 
@@ -1540,11 +1546,14 @@
     drawMiniLine(tracks[1].y, tracks[1].h, (f) => f.cmd_out, "#f5c451");
     drawMiniLine(tracks[2].y, tracks[2].h, (f) => f.buf_j, "#22d3a6");
 
+    ctx.fillStyle = "#92baf5";
+    for (const i of state.axis.marks) ctx.fillRect(toX(i), 3, 1, 5);
+
     // 故障色块条
-    for (let i = 0; i < n; i += stride) {
-      if (state.frames[i].fault !== 0) {
+    for (let i = 0; i < n; i++) {
+      if (state.frames[i].fault) {
         ctx.fillStyle = "rgba(255, 93, 108, 0.78)";
-        ctx.fillRect(toX(i), tracks[3].y + 3, Math.max(2, (stride / n) * pw + 1), tracks[3].h - 6);
+        ctx.fillRect(toX(i), tracks[3].y + 3, Math.max(2, pw / n), tracks[3].h - 6);
       }
     }
 
