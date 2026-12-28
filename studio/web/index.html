@@ -446,16 +446,16 @@
               <label class="form-field">
                 <span>控制环采样率 (Hz)</span>
                 <select id="gen-hz" class="ctrl-input">
-                  <option value="250">250 Hz（F407 最稳妥）</option>
-                  <option value="500">500 Hz（推荐 STM32F407 / 通用）</option>
-                  <option value="1000" selected>1000 Hz（推荐 STM32H723 / H743）</option>
+                  <option value="250">250 Hz</option>
+                  <option value="500">500 Hz</option>
+                  <option value="1000" selected>1000 Hz</option>
                 </select>
               </label>
               <label class="form-field">
                 <span>环形冻结窗口时长 (秒)</span>
                 <select id="gen-sec" class="ctrl-input">
-                  <option value="2">2 秒（超省 RAM）</option>
-                  <option value="3">3 秒（推荐 F407）</option>
+                  <option value="2">2 秒</option>
+                  <option value="3">3 秒</option>
                   <option value="5" selected>5 秒（标准窗口）</option>
                   <option value="6">6 秒（Mandom 经典窗口）</option>
                 </select>
@@ -472,7 +472,9 @@
                 <div id="v2-ch-list" class="v2-ch-list"></div>
               </div>
               <div id="gen-ram-hint" class="fix-hint"></div>
-              <button id="btn-gen-copy" class="btn btn-run-gold" style="margin-top: 8px;">复制接入代码</button>
+              <button id="btn-gen-pack" class="btn btn-run-gold" style="margin-top: 8px;">下载 C99 接入包</button>
+              <small>含 SDK、配置、示例和说明。默认仅录波，提供完整状态并设置 has_state 后才保存快照。</small>
+              <button id="btn-gen-copy" class="btn" style="margin-top: 8px;">复制接入代码</button>
             </div>
 
             <div class="panel code-preview-card">

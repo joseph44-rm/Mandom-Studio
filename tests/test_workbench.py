@@ -1,12 +1,72 @@
 """可移植工程、第三方日志和简化接入的离线验证。"""
 import base64
+import io
+import subprocess
+import tempfile
 import unittest
+import zipfile
+from pathlib import Path
 
 from test_evidence_separation import _post_json
 import server
+from compiler_sandbox import find_c_compiler
 
 
 class WorkbenchTests(unittest.TestCase):
+    def test_sdk(self):
+        cc = find_c_compiler()
+        for mode in ("v1", "v2"):
+            opts = dict(mode=mode, hz=250, sec=2, name="测试", type=1,
+                        channels=[dict(name="位置", role=2)])
+            status, data = _post_json("/api/sdk", opts)
+            self.assertEqual(status, 200, data.get("error"))
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp) / "Mandom"
+                with zipfile.ZipFile(io.BytesIO(base64.b64decode(data["zip"]))) as archive:
+                    archive.extractall(tmp)
+                (root / "main.c").write_text("""
+#include "mandom.c"
+#include <assert.h>
+static unsigned sends;
+static uint32_t now;
+static uint32_t us(void) { return now; }
+static uint32_t ms(void) { return now / 1000; }
+static MandomTxStatus_t send(const uint8_t *data, size_t n, void *ctx) {
+    assert(data && n && ctx == &now);
+    sends++;
+    return MANDOM_TX_OK;
+}
+int main(void) {
+    MandomSample s = {0};
+    Mandom_Record(&s);
+    assert(Mandom_Begin(us, ms, NULL, NULL) == -1);
+    assert(Mandom_Begin(us, ms, send, &now) == (MANDOM_ENABLE ? 0 : -1));
+    assert(Mandom_Begin(us, ms, send, &now) == -1);
+    for (unsigned i=0; i<501; ++i) {
+        now += 4000;
+        s.manual_trig = i == 399;
+        Mandom_Record(&s);
+#if MANDOM_ENABLE
+        if (i == 99) assert(COUNT == 0);
+        if (i == 199) assert(COUNT > 0);
+#endif
+        if (i == 99) s.has_state = 1;
+    }
+    Mandom_Service(0);
+    assert(sends == 0);
+    Mandom_Service(1);
+    assert(sends == MANDOM_ENABLE);
+    return 0;
+}
+""".replace("COUNT", "g_v2_ckpt_count" if mode == "v2" else "g_ckpt_count"), encoding="utf8")
+                for enabled in (0, 1):
+                    exe = root / "test.exe"
+                    subprocess.run([cc, "-std=c99", "-Wall", "-Wextra", "-Werror", "-I.", "-Icore",
+                                    f"-DMANDOM_ENABLE={enabled}", "main.c", "example.c",
+                                    *sorted(Path("core").joinpath(f.name) for f in (root / "core").glob("*.c")),
+                                    "-lm", "-o", exe], cwd=root, check=True)
+                    subprocess.run([exe], cwd=root, check=True, timeout=10)
+
     def test_csv(self):
         def csv_body(text):
             return dict(filename="测试.csv", content_b64=base64.b64encode(text.encode("gb18030")).decode())

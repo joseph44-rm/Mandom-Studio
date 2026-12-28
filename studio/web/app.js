@@ -151,35 +151,64 @@
     }
   }
 
-  async function refreshSnippet() {
-    const hz = parseInt($("gen-hz").value, 10);
-    const sec = parseInt($("gen-sec").value, 10);
-    const name = $("gen-name").value || "Mandom-Robot";
+  function generatorOptions() {
+    return {
+      mode: state.genMode, type: $("gen-type").value,
+      hz: Number($("gen-hz").value), sec: Number($("gen-sec").value),
+      name: $("gen-name").value || "Mandom-Robot",
+      channels: state.genMode === "v2" ? state.v2Channels : [],
+    };
+  }
 
-    if (state.genMode === "v2") {
-      $("gen-preview-title").textContent = "生成的车端接入代码（mandom_v2_port.c）";
-      $("gen-preview-dep").textContent = "依赖 sdk/c/mandom_schema.h & .c（+ mandom_blackbox.h）";
-      const res = await fetch("/api/snippet_v2", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ channels: state.v2Channels, hz, sec, name }),
-      });
-      const data = await res.json();
-      if (data.ok) {
-        $("gen-code-out").textContent = data.code;
-        $("gen-ram-hint").textContent = data.ram_hint;
-      }
-      return;
-    }
-
-    $("gen-preview-title").textContent = "生成的车端接入代码（mandom_user_port.c）";
-    $("gen-preview-dep").textContent = "依赖 sdk/c/mandom_blackbox.h & .c";
-    const t = $("gen-type").value;
-    const res = await fetch(`/api/snippet?type=${encodeURIComponent(t)}&hz=${hz}&sec=${sec}&name=${encodeURIComponent(name)}`);
+  async function generatorPost(url, opts) {
+    const res = await fetch(url, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(opts),
+    });
     const data = await res.json();
-    if (data.ok) {
+    if (!data.ok) throw new Error(data.error || "生成失败");
+    return data;
+  }
+
+  let previewVersion = 0;
+  async function refreshSnippet() {
+    const version = ++previewVersion;
+    const { channels, mode, ...opts } = generatorOptions();
+    const v2 = mode === "v2";
+    $("gen-preview-title").textContent = "单文件模板（" + (v2 ? "mandom_v2_port.c" : "mandom_user_port.c") + "）";
+    $("gen-preview-dep").textContent = "需另接 sdk/c 和端口函数，按周期保存快照，须填入完整状态。";
+    $("btn-gen-copy").disabled = true;
+    try {
+      const data = v2 ? await generatorPost("/api/snippet_v2", { ...opts, channels })
+        : await (await fetch("/api/snippet?" + new URLSearchParams(opts))).json();
+      if (version !== previewVersion) return;
+      if (!data.ok) throw new Error(data.error);
       $("gen-code-out").textContent = data.code;
       $("gen-ram-hint").textContent = data.ram_hint;
+      $("btn-gen-copy").disabled = false;
+    } catch (e) {
+      if (version !== previewVersion) return;
+      $("gen-code-out").textContent = "";
+      $("gen-ram-hint").textContent = e.message;
+    }
+  }
+
+  async function downloadSdk() {
+    const btn = $("btn-gen-pack");
+    btn.disabled = true;
+    try {
+      const opts = generatorOptions();
+      const data = await generatorPost("/api/sdk", opts);
+      const bytes = Uint8Array.from(atob(data.zip), c => c.charCodeAt(0));
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(new Blob([bytes], { type: "application/zip" }));
+      a.download = "Mandom-" + opts.mode + "-" + opts.hz + "Hz.zip";
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 30000);
+    } catch (e) {
+      alert("接入包生成失败 · " + e.message);
+    } finally {
+      btn.disabled = false;
     }
   }
 
@@ -500,7 +529,6 @@
     });
     ["gen-type", "gen-hz", "gen-sec", "gen-name"].forEach((id) => {
       $(id).addEventListener("input", refreshSnippet);
-      $(id).addEventListener("change", refreshSnippet);
     });
     document.querySelectorAll(".gen-mode-tabs .tab-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -519,6 +547,7 @@
       renderV2ChannelEditor();
       refreshSnippet();
     });
+    $("btn-gen-pack").addEventListener("click", downloadSdk);
     $("btn-gen-copy").addEventListener("click", async () => {
       try {
         await navigator.clipboard.writeText($("gen-code-out").textContent);

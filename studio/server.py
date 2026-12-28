@@ -32,6 +32,7 @@ from blackbox_codec import (
 import analysis_worker
 import projects
 import csv_log
+import sdk_bundle
 from compiler_sandbox import get_compiler_info
 from demo_generator import (
     SAMPLE_METADATA,
@@ -192,7 +193,7 @@ def _sample_guard(hz, prefix, reason):
             f"    {prefix}last_us = ts_us;\n")
 
 
-def generate_stm32_snippet(robot_type: int, sample_rate_hz: int, window_sec: int, scene_name: str) -> str:
+def generate_stm32_snippet(robot_type: int, sample_rate_hz: int, window_sec: int, scene_name: str, *, require_state=False) -> str:
     """生成可直接编译接入 STM32 工程的完整 V1.0 C99 模板（含零开销开关、窗口同步 Checkpoint 与可靠异步导出）。"""
     safe_scene = _sanitize_utf8_c(scene_name, 40)
     budget = _budget(sample_rate_hz, window_sec)
@@ -269,7 +270,8 @@ def generate_stm32_snippet(robot_type: int, sample_rate_hz: int, window_sec: int
         f"    uint8_t vision_valid, power_24v_mask, state_mode, manual_trig;\n"
         f"    double integral, prev_err, prev_target, filtered_target, prev_d, last_out;\n"
         f"    double user_mem[8];\n"
-        f"    uint32_t algo_tick;\n"
+        + ("    uint8_t has_state;\n" if require_state else "")
+        + f"    uint32_t algo_tick;\n"
         f"}} MandomUserSignals_t;\n\n"
         f"#if !MANDOM_ENABLE\n"
         f"void Mandom_UserInit(void) {{}}\n"
@@ -363,7 +365,7 @@ def generate_stm32_snippet(robot_type: int, sample_rate_hz: int, window_sec: int
         f"        if (trig_reason == MANDOM_TRIG_NONE) trig_reason = MANDOM_TRIG_MANUAL;\n"
         f"    }}\n"
         + _sample_guard(sample_rate_hz, "g_", "trig_reason")
-        + f"    if ((g_tick_div++ % {ckpt_period}u) == 0u) capture_checkpoint(sig, ts_us);\n\n"
+        + f"    if ((g_tick_div++ % {ckpt_period}u) == 0u{' && sig->has_state' if require_state else ''}) capture_checkpoint(sig, ts_us);\n\n"
         f"    Mandom_PushAndTrigger(&g_blackbox, &frm, frm.fault_flags, trig_reason);\n"
         f"}}\n\n"
         f"void Mandom_UserBackgroundPoll(void)\n{{\n"
@@ -395,7 +397,7 @@ def generate_stm32_snippet(robot_type: int, sample_rate_hz: int, window_sec: int
     )
 
 
-def generate_v2_snippet(channels: List[Dict[str, Any]], sample_rate_hz: int, window_sec: int, scene_name: str) -> str:
+def generate_v2_snippet(channels: List[Dict[str, Any]], sample_rate_hz: int, window_sec: int, scene_name: str, *, require_state=False) -> str:
     """生成合法 C99（GCC/Clang/Keil AC6 均可直接编译）的 V2.0 自描述通道完整接入模板。"""
     clean_chs = channels[:32] or [
         {"name": "target", "unit": "deg", "role": 1},
@@ -450,7 +452,8 @@ def generate_v2_snippet(channels: List[Dict[str, Any]], sample_rate_hz: int, win
         f"    uint8_t state_mode;\n"
         f"    double integral, prev_err, prev_target, filtered_target, prev_d, last_out;\n"
         f"    double user_mem[8];\n"
-        f"    uint32_t algo_tick;\n"
+        + ("    uint8_t has_state;\n" if require_state else "")
+        + f"    uint32_t algo_tick;\n"
         f"}} MandomV2Signals_t;\n\n"
         f"#if !MANDOM_ENABLE\n"
         f"void Mandom_V2_UserInit(void) {{}}\n"
@@ -518,7 +521,7 @@ def generate_v2_snippet(channels: List[Dict[str, Any]], sample_rate_hz: int, win
         f"    if (sig->manual_trig) fault |= MANDOM_FAULT_USER_MARK;\n"
         f"    MandomTriggerReason_t trig_reason = map_fault_to_reason(fault, sig->manual_trig);\n"
         + _sample_guard(sample_rate_hz, "g_v2_", "trig_reason")
-        + f"    if ((g_v2_tick_div++ % {ckpt_period}u) == 0u) {{\n"
+        + f"    if ((g_v2_tick_div++ % {ckpt_period}u) == 0u{' && sig->has_state' if require_state else ''}) {{\n"
         f"        MandomCheckpoint_t ck;\n"
         f"        memset(&ck, 0, sizeof(ck));\n"
         f"        ck.magic[0] = MANDOM_CKPT_MAGIC_0; ck.magic[1] = MANDOM_CKPT_MAGIC_1;\n"
@@ -929,6 +932,22 @@ class MandomHandler(BaseHTTPRequestHandler):
                     report.update(evidence_kind="user_project", baseline_identity_verified=False,
                                   baseline_passed=bool(meta.get("baseline_passed")))
                 self._send_json(200, response)
+                return
+
+            if path == "/api/sdk":
+                v2 = body.get("mode") == "v2"
+                hz, sec, name = int(body["hz"]), int(body["sec"]), str(body["name"])
+                channels = body.get("channels", [])
+                if v2 and (not isinstance(channels, list) or not 1 <= len(channels) <= 32
+                           or not all(isinstance(ch, dict) for ch in channels)):
+                    raise ValueError("请配置 1 到 32 个通道")
+                budget = _budget(hz, sec, len(channels) if v2 else None)
+                if v2:
+                    code = generate_v2_snippet(channels, hz, sec, name, require_state=True)
+                else:
+                    code = generate_stm32_snippet(int(body["type"]), hz, sec, name, require_state=True)
+                raw = sdk_bundle.build(code, v2, budget, _dedupe_channel_names(channels) if v2 else [])
+                self._send_json(200, {"ok": True, "zip": base64.b64encode(raw).decode()})
                 return
 
             if path == "/api/snippet_v2":
