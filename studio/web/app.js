@@ -218,16 +218,17 @@
   let datasetVersion = 0;
   const jobs = new Map();
 
-  function analysisAvailable() {
-    return state.sampleId && state.meta?.binding_verified !== false && state.appInfo?.compiler?.available !== false;
+  function analysisAvailable(kind) {
+    const numeric = kind === "verify_replay" && state.meta?.numeric_comparison_available;
+    return state.sampleId && (state.meta?.binding_verified !== false || numeric) && state.appInfo?.compiler?.available !== false;
   }
 
   function refreshActions() {
     const blocked = !analysisAvailable();
     $("btn-run-sim").disabled = blocked || jobs.has("simulate");
     $("btn-run-sim").textContent = jobs.has("simulate") ? "正在编译并推演…" : "⏪ 开始时间倒流推演（Mandom）";
-    $("btn-verify-replay").disabled = blocked || jobs.has("verify_replay");
-    $("btn-verify-replay").textContent = jobs.has("verify_replay") ? "校验中…" : "🔍 自检";
+    $("btn-verify-replay").disabled = !analysisAvailable("verify_replay") || jobs.has("verify_replay");
+    $("btn-verify-replay").textContent = jobs.has("verify_replay") ? "校验中…" : (state.meta?.numeric_comparison_available ? "仅比对数值" : "🔍 自检");
     $("btn-exec-sweep").disabled = blocked || jobs.has("sweep") || state.simMode === "shadow";
     for (const id of ["btn-open-sweep", "btn-load-fixed", "btn-load-buggy"]) $(id).disabled = blocked;
     $("cancel-analysis").classList.toggle("hidden", jobs.size === 0);
@@ -257,7 +258,7 @@
   }
 
   async function calculate(kind) {
-    if (!analysisAvailable()) return null;
+    if (!analysisAvailable(kind)) return null;
     cancelJob(kind);
     const id = crypto.randomUUID();
     jobs.set(kind, id);
@@ -265,7 +266,8 @@
     try {
       const res = await fetch("/api/" + kind, {
         method: "POST", headers: {"Content-Type": "application/json"},
-        body: JSON.stringify({job_id: id, sample_id: state.sampleId, mode: state.simMode,
+        body: JSON.stringify({job_id: id, confirm_numeric_only: kind === "verify_replay" && state.meta.numeric_comparison_available,
+          sample_id: state.sampleId, mode: state.simMode,
           fork_index: state.forkIdx, start_index: state.forkIdx, params: state.params,
           code: $("code-editor").value, use_checkpoint: $("chk-use-checkpoint").checked,
           scope: $("sel-replay-scope").value}),
@@ -834,7 +836,10 @@
   }
 
   async function runConsistencyCheck() {
-    if (!state.sampleId) return;
+    if (!analysisAvailable("verify_replay")) return;
+    if (state.meta.numeric_comparison_available && !confirm(
+      "请先核对日志的通道、控制代码和参数。仅比对数值，未记录的辅助输入沿用接口默认值。不能据此确认算法版本或推荐参数。继续比对？"
+    )) return;
     const card = $("consistency-card");
     card.className = "verdict-card";
     card.classList.remove("hidden");

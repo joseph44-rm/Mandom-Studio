@@ -14,7 +14,8 @@ sys.path.insert(0, str(ROOT / "studio"))
 import server
 import analysis_worker
 import sim_engine as sim
-from blackbox_codec import MandomChannelDesc, MandomHeader, encode_mandom_v2
+from blackbox_codec import (MandomChannelDesc, MandomHeader, MandomFrame, MandomCheckpoint,
+                            encode_mandom, encode_mandom_v2)
 from compiler_sandbox import compile_c_algo, find_c_compiler
 from reliable_rx import MSG_ABORT, StreamDeframer, pack_stream_packets
 from serial_receiver import SerialCaptureManager
@@ -93,6 +94,42 @@ class OfflineTests(unittest.TestCase):
         self.assertEqual(frame["buf_j"], 25)
         self.assertEqual(frame["ch"][4], .6)
 
+
+    def test_custom_numeric_comparison(self):
+        # 切换模式后仍需读到起点之前累积的 user_mem，aux 槽是旧日志的自定义观测。
+        rows = []
+        memory = 0
+        for i in range(80):
+            if i == 30:
+                ck = MandomCheckpoint(i * 1000, tick=i, state_mode=1, user_mem=[memory])
+            mode = 1 if i < 40 else 3
+            memory += mode
+            rows.append(MandomFrame(i * 1000, ctrl_mode=mode, cmd_out=memory, aux1=72, aux4=422))
+        raw = encode_mandom(MandomHeader(1, 0, 1000, 80, 0, "custom", checkpoints=[ck]), rows)
+        data = server._build_upload_payload("custom.mandom", raw)
+        self.assertIsNone(data["frames"][0]["actuator_cmd"])
+        opt = dict(sample_id=data["sample_id"], start_index=39,
+                   params=data["meta"]["buggy_params"], code="""
+#include "mandom_algo_api.h"
+void Mandom_AlgoStep(const MandomAlgoInput_t *i, MandomAlgoState_t *s,
+                     const MandomAlgoParam_t *p, MandomAlgoOutput_t *o) {
+    s->user_mem[0] += i->ctrl_mode;
+    o->cmd_out = s->user_mem[0];
+}
+""")
+        self.assertEqual(_post_json("/api/verify_replay", opt)[0], 422)
+        opt["confirm_numeric_only"] = True
+        st, response = _post_json("/api/verify_replay", opt)
+        self.assertEqual(st, 200, response.get("error"))
+        report = response["report"]
+        self.assertEqual(report["state_info"]["warmup_steps"], 9)
+        self.assertEqual(report["cmd_rmse"], 0)
+        self.assertEqual(report["numeric_replay_level"], "pass")
+        self.assertNotEqual(report["level"], "pass")
+        self.assertFalse(report["baseline_identity_verified"])
+        self.assertFalse(report["recommendation_eligible"])
+        for action in ("sweep", "simulate"):
+            self.assertEqual(_post_json("/api/" + action, opt)[0], 422)
 
     def test_modes(self):
         for sid in ("gimbal_crash", "chassis_power", "dm4310_mit", "robocon_catapult"):

@@ -1172,14 +1172,23 @@ def check_replay_consistency(
     zero_state_warmup = state_info["source"] in ("cold_warmup_full", "cold_warmup_truncated", "missing_bridge_frames")
     prov = provenance if provenance is not None else build_provenance_info(frames, sample_rate_hz, candidate_params=params)
 
+    numeric_level = level
+    comparison_only = prov["log_identity"]["binding_mode"] == "unbound_view_only"
+    if comparison_only:
+        if level == "pass":
+            level = "warn"
+            verdict = f"数值在容差内（RMSE={cmd_rmse:.4f}），算法与参数版本未核实。"
+        reasons.append("只比较当前输入下的控制输出，无法证明算法版本或用于调参推荐")
+        if frames[0].valid_roles is not None:
+            reasons.append("V2 只映射明确记录的角色，其余辅助输入使用接口默认值")
     return {
         "level": level,
         "recovery_issue": recovery_issue,
-        "numeric_replay_level": level,
+        "numeric_replay_level": numeric_level,
         "baseline_identity_verified": bool(prov["log_identity"]["binding_verified"]
             and prov["baseline_code"]["matches_baseline"] and prov["params_identity"]["matches_baseline"]),
         "recommendation_eligible": False,
-        "evidence_kind": "baseline_replay_verification",
+        "evidence_kind": "numeric_comparison" if comparison_only else "baseline_replay_verification",
         "plant_confidence_note": "开环一致性通过仅说明原始控制器在已记录历史输入下可复现，不代表闭环动力学模型在撞击/打滑下绝对准确。",
         "explicit_state_only_note": "仅 MandomAlgoState_t（含 user_mem[8]）中显式保存的状态可从 MCKP 快照恢复；C 内部 static 变量、全局变量或未写入结构体的滤波器历史无法从快照恢复。",
         "checkpoint_valid": checkpoint_valid,

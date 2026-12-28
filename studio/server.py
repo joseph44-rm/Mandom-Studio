@@ -53,7 +53,7 @@ def _build_upload_payload(filename: str, raw: bytes) -> Dict[str, Any]:
     """解析 .mandom 并按内容 SHA256 指纹匹配基线（供 /api/upload 与 /api/capture/open 共用）。"""
     hdr, frms = decode_mandom(raw)
     uid = f"upload_{uuid.uuid4().hex[:8]}"
-    rec_fork = max(10, min(len(frms) - 2, hdr.trigger_index - int(hdr.sample_rate_hz * 0.5)))
+    rec_fork = max(0, min(len(frms) - 2, hdr.trigger_index - int(hdr.sample_rate_hz * 0.5))) if hdr.trigger_reason else 0
     raw_sha = hashlib.sha256(raw).hexdigest()
     matched_sid = None
     for k_sid, k_meta in SAMPLE_METADATA.items():
@@ -84,12 +84,13 @@ def _build_upload_payload(filename: str, raw: bytes) -> Dict[str, Any]:
         "title": f"已导入: {hdr.scene_name or filename}",
         "subtitle": f"{hdr.sample_rate_hz}Hz · {len(frms)} 帧 · CRC16 校验通过 · {'指纹已绑定' if is_bound else '仅查看/待绑定'}",
         "robot_type": hdr.robot_type,
-        "recommended_fork": rec_fork,
+        "recommended_fork": base_meta["recommended_fork"] if is_bound else rec_fork,
+        "numeric_comparison_available": not missing and not is_bound,
         "algo_file": base_meta["algo_file"],
         "binding_verified": is_bound,
         "binding_warning": warn_prefix,
         "bug_summary": warn_prefix if warn_prefix else base_meta["bug_summary"],
-        "fix_summary": base_meta["fix_summary"],
+        "fix_summary": base_meta["fix_summary"] if is_bound else "当前编辑器和参数是示例，请按本次记录核对。",
         "param_schema": base_meta["param_schema"],
         "buggy_params": base_meta["buggy_params"],
         "fixed_params": base_meta["fixed_params"],
@@ -844,7 +845,11 @@ class MandomHandler(BaseHTTPRequestHandler):
                     self._send_json(422, {"ok": False, "error": "未知推演模式或开环不支持扫描"})
                     return
                 missing = missing_inputs(frms)
-                if missing or not meta.get("binding_verified", sid in SAMPLE_METADATA):
+                bound = meta.get("binding_verified", sid in SAMPLE_METADATA)
+                numeric_only = (path == "/api/verify_replay" and body.get("confirm_numeric_only") is True
+                                and isinstance(body.get("code"), str) and body["code"].strip()
+                                and isinstance(body.get("params"), dict) and bool(body["params"]))
+                if missing or not (bound or numeric_only):
                     reason = "缺少或无法唯一确定通道 " + "、".join(missing) if missing else "未绑定算法及参数基线"
                     self._send_json(422, {"ok": False, "error": reason + "，仅可查看原始波形"})
                     return
