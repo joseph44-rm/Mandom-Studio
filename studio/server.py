@@ -811,6 +811,13 @@ class MandomHandler(BaseHTTPRequestHandler):
             if path in ("/api/simulate", "/api/verify_replay", "/api/sweep"):
                 sid = str(body.get("sample_id", "gimbal_crash"))
                 hdr, frms, meta, default_code = _load_dataset(sid)
+                mode = str(body.get("mode", "closed_loop"))
+                if mode == "conditional_residual":
+                    mode = "closed_loop"
+                if path != "/api/verify_replay" and (mode not in ("shadow", "closed_loop", "independent_rollout")
+                        or (mode == "shadow" and path == "/api/sweep")):
+                    self._send_json(422, {"ok": False, "error": "未知推演模式或开环不支持扫描"})
+                    return
                 missing = missing_inputs(frms)
                 if missing or not meta.get("binding_verified", sid in SAMPLE_METADATA):
                     reason = "缺少或无法唯一确定通道 " + "、".join(missing) if missing else "未绑定算法及参数基线"
@@ -821,15 +828,10 @@ class MandomHandler(BaseHTTPRequestHandler):
                 source_code = str(body.get("code") or default_code)
                 params = body.get("params") or meta["buggy_params"]
                 fork_index = int(body.get("fork_index", meta["recommended_fork"]))
-                mode = str(body.get("mode", "closed_loop"))
                 use_checkpoint = bool(body.get("use_checkpoint", True))
                 initial_checkpoint = body.get("initial_checkpoint")
                 initial_plant_state = body.get("initial_plant_state")
                 scope = str(body.get("scope", "select_in_log"))
-                if mode == "conditional_residual":
-                    mode = "closed_loop"
-                if mode not in ("shadow", "closed_loop", "independent_rollout"):
-                    mode = "closed_loop"
 
                 prov = _make_provenance(sid, hdr, frms, meta, default_code, source_code, params)
                 algo = compile_c_algo(source_code)
@@ -882,7 +884,7 @@ class MandomHandler(BaseHTTPRequestHandler):
 
             if path == "/api/sweep":
                 source_code = str(body.get("code") or default_code)
-                params = body.get("params") or meta["fixed_params"]
+                params = body.get("params") or meta["buggy_params"]
                 fork_index = int(body.get("fork_index", meta["recommended_fork"]))
                 use_checkpoint = bool(body.get("use_checkpoint", True))
                 initial_checkpoint = body.get("initial_checkpoint")
@@ -898,6 +900,8 @@ class MandomHandler(BaseHTTPRequestHandler):
                     robot_type=hdr.robot_type,
                     algo=algo,
                     base_params=params,
+                    mode=mode,
+                    initial_plant_state=body.get("initial_plant_state"),
                     fork_index=fork_index,
                     kp_values=[float(x) for x in kp_vals],
                     kd_values=[float(x) for x in kd_vals],
@@ -906,7 +910,7 @@ class MandomHandler(BaseHTTPRequestHandler):
                     use_checkpoint=use_checkpoint,
                     scope=scope,
                 )
-                self._send_json(200, {"ok": True, "ranking": ranking})
+                self._send_json(200, {"ok": True, "ranking": ranking, "mode": mode})
                 return
 
             if path == "/api/snippet_v2":

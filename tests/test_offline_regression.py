@@ -79,5 +79,19 @@ class OfflineTests(unittest.TestCase):
         self.assertEqual(frame["ch"][4], .6)
 
 
+    def test_modes(self):
+        for sid in ("gimbal_crash", "chassis_power", "dm4310_mit", "robocon_catapult"):
+            h, f, meta, code = server._load_dataset(sid)
+            p = meta["fixed_params"]
+            for mode in ("independent_rollout", "closed_loop"):
+                body = dict(sample_id=sid, params=p, mode=mode, fork_index=meta["recommended_fork"],
+                            kp_values=[p["kp"]], kd_values=[p["kd"]])
+                _, once = _post_json("/api/simulate", body)
+                _, scan = _post_json("/api/sweep", body)
+                self.assertEqual(scan["ranking"][0]["rmse"], once["result"]["metrics"]["sim_rmse"], sid)
+        for mode in ("shadow", "unknown"):
+            status, _ = _post_json("/api/sweep", dict(body, mode=mode))
+            self.assertEqual(status, 422)
+
 if __name__ == "__main__":
     unittest.main()

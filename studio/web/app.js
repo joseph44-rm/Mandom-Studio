@@ -476,6 +476,9 @@
     document.querySelectorAll('input[name="sim-mode"]').forEach((r) => {
       r.addEventListener("change", (e) => {
         state.simMode = e.target.value;
+        $("sweep-results").replaceChildren();
+        $("sweep-status").textContent = "";
+        $("btn-exec-sweep").disabled = state.simMode === "shadow" || state.meta?.binding_verified === false;
       });
     });
 
@@ -581,7 +584,10 @@
     });
 
     // 批量自动调参弹窗
-    $("btn-open-sweep").addEventListener("click", () => $("sweep-modal").classList.remove("hidden"));
+    $("btn-open-sweep").addEventListener("click", () => {
+      $("sweep-modal").classList.remove("hidden");
+      if (state.simMode === "shadow") $("sweep-status").textContent = "开环回放不支持参数推荐";
+    });
     $("btn-close-sweep").addEventListener("click", () => $("sweep-modal").classList.add("hidden"));
     $("btn-exec-sweep").addEventListener("click", runSweep);
 
@@ -884,12 +890,18 @@
   // ==========================================
   async function runSweep() {
     if (!state.sampleId) return;
+    if (state.simMode === "shadow") {
+      $("sweep-status").textContent = "开环回放不支持参数推荐，请选择条件推演或独立预测";
+      return;
+    }
+    $("sweep-results").replaceChildren();
     $("sweep-status").textContent = "正在平行宇宙中批量评估多组参数...";
     const res = await fetch("/api/sweep", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         sample_id: state.sampleId,
+        mode: state.simMode,
         fork_index: state.forkIdx,
         params: state.params,
         code: $("code-editor").value,

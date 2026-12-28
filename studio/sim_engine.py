@@ -1263,7 +1263,7 @@ def simulate_counterfactual(
     if mode == "conditional_residual":
         mode = "closed_loop"
     if mode not in ("shadow", "closed_loop", "independent_rollout"):
-        mode = "closed_loop"
+        raise ValueError(f"未知推演模式 {mode}")
 
     dt = 1.0 / max(1, sample_rate_hz)
     fork_index = max(0, min(max(0, n - 1), int(fork_index)))
@@ -1517,10 +1517,18 @@ def sweep_parameters(
     initial_checkpoint: Optional[Dict[str, Any]] = None,
     use_checkpoint: bool = True,
     scope: str = "select_in_log",
+    mode: str = "closed_loop",
+    initial_plant_state: Optional[Dict[str, float]] = None,
 ) -> List[Dict[str, Any]]:
     """批量参数网格扫描：与自检、影子回放、闭环推演统一使用相同的 Checkpoint 状态恢复逻辑。"""
     dt = 1.0 / max(1, sample_rate_hz)
-    plant = identify_plant(frames, dt, robot_type, fork_index)
+    if mode == "conditional_residual":
+        mode = "closed_loop"
+    if mode not in ("closed_loop", "independent_rollout"):
+        raise ValueError("参数扫描需要条件推演或独立预测")
+    fork_index = max(0, min(len(frames) - 1, fork_index))
+    plant = identify_plant(frames, dt, robot_type, fork_index,
+                           compute_post_fork_residual=mode != "independent_rollout")
     results: List[Dict[str, Any]] = []
 
     for kp in kp_values:
@@ -1535,7 +1543,8 @@ def sweep_parameters(
                 algo=algo,
                 params=p,
                 fork_index=fork_index,
-                mode="closed_loop",
+                mode=mode,
+                initial_plant_state=initial_plant_state,
                 plant_cache=plant,
                 checkpoints=checkpoints,
                 initial_checkpoint=initial_checkpoint,
@@ -1550,8 +1559,9 @@ def sweep_parameters(
             else:
                 score = m["sim_rmse"] * 2.0 + m["sim_overshoot_pct"] * 0.25 + m["sim_settle_ms"] * 0.01 + completion_pen
             results.append({
-                "kp": round(kp, 2),
-                "kd": round(kd, 2),
+                "kp": kp,
+                "kd": kd,
+                "mode": mode,
                 "score": round(score, 2),
                 "overshoot_pct": m["sim_overshoot_pct"],
                 "settle_ms": m["sim_settle_ms"],
