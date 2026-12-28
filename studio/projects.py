@@ -48,6 +48,7 @@ def configure(header, frames, config, meta):
         header.channels = [replace(ch, role=roles.get(i, 0)) for i, ch in enumerate(header.channels)]
         for n, frame in enumerate(frames):
             frame.valid_roles = frozenset(roles.values())
+            frame.has_chassis_mapping = model == 2
             for key, i in zip(keys, indexes):
                 value = frame.custom_values[i]
                 if not math.isfinite(value):

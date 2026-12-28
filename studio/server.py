@@ -120,7 +120,7 @@ def _build_upload_payload(filename: str, raw: bytes, project=None, csv_options=N
         "source": source,
         "code": project["code"] if project else get_sample_code(fallback_id),
         "events": events,
-        "frames": [f.to_compact_dict() for f in frms],
+        "frames": [f.to_compact_dict(csv_values=is_csv) for f in frms],
     }
 
 

@@ -214,6 +214,7 @@ class MandomFrame:
     custom_values: List[float] | None = None
     valid_roles: frozenset[int] | None = None
     has_pipeline: bool = False
+    has_chassis_mapping: bool = False  # 工程显式指定限功率和供电掩码，不写入协议
 
     def to_tuple(self) -> tuple:
         return (
@@ -241,7 +242,7 @@ class MandomFrame:
             float(self.aux0), float(self.aux1), float(self.aux2), float(self.aux3), float(self.aux4),
         )
 
-    def to_compact_dict(self) -> Dict[str, Any]:
+    def to_compact_dict(self, *, csv_values=False) -> Dict[str, Any]:
         d = {
             "timestamp_us": self.timestamp_us,
             "t": round(self.timestamp_us / 1000.0, 2),
@@ -280,11 +281,15 @@ class MandomFrame:
             for role, key in enumerate(("target", "measure", "rate", "cmd_out", "p_act", "buf_j"), 1):
                 if role not in self.valid_roles:
                     d[key] = None
-            for key in ("p", "i", "d", "rpm", "cur", "angle_raw", "temp", "p24v", "p_lim",
+            if not self.has_chassis_mapping:
+                d["p24v"] = d["p_lim"] = None
+            for key in ("p", "i", "d", "rpm", "cur", "angle_raw", "temp",
                         "heat", "heat_lim", "v_tgt", "v_age", "v_ok", "mode", "aux0"):
                 d[key] = None
         if self.custom_values is not None:
-            d["ch"] = [round(v, 4) if math.isfinite(v) else None for v in self.custom_values]
+            # CSV 已是用户填写的十进制值。V2 是 float32，显示七位有效数字以消除二进制尾差。
+            d["ch"] = [(v if csv_values else float(f"{v:.7g}")) if math.isfinite(v) else None
+                       for v in self.custom_values]
         return {key: None if isinstance(v, float) and not math.isfinite(v) else v for key, v in d.items()}
 
 

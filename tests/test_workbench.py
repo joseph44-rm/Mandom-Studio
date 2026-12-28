@@ -98,6 +98,40 @@ int main(void) {
             self.assertEqual(st, 400)
             self.assertIn("第 2 行", failed["error"])
 
+    def test_chassis_mapping(self):
+        raw = ("目标,反馈,速度,输出,实际(W),缓冲(J),上限(W),掩码\n"
+               "0.000012,1,2,3,40,50,80,7\n1,2,3,4,41,49,80,5").encode()
+        csv_opts = dict(header=True, time=None, hz=500)
+        log = server._build_upload_payload("底盘.csv", raw, csv_options=csv_opts)
+        self.assertIsNone(log["frames"][0]["p24v"])
+        self.assertIsNone(log["frames"][0]["p_lim"])
+        self.assertEqual(log["frames"][0]["ch"][0], 0.000012)
+        _, _, meta, code = server._load_dataset("chassis_power")
+        mapping = dict(target=0, measure=1, rate=2, cmd_out=3, ref_power_actual=4,
+                       ref_buffer_energy=5, ref_power_limit=6, power_24v_mask=7)
+        config = dict(model=2, params=meta["buggy_params"], name="底盘", code=code, mapping=mapping)
+        status, data = _post_json("/api/project", dict(source=log["source"], config=config))
+        self.assertEqual(status, 200, data.get("error"))
+        self.assertEqual([x["p24v"] for x in data["frames"]], [7, 5])
+        self.assertEqual(data["frames"][0]["p_lim"], 80)
+        self.assertIsNone(data["frames"][0]["rpm"])
+
+    def test_csv_replay(self):
+        _, frames, meta, code = server._load_dataset("robocon_catapult")
+        rows = ["时间(us),目标,反馈,速度,输出"]
+        for f in frames[:600]:
+            rows.append(f"{f.timestamp_us},{f.target},{f.measure},{f.rate},{f.cmd_out}")
+        raw = "\n".join(rows).encode()
+        log = server._build_upload_payload("手动.csv", raw, csv_options=dict(header=True, time=0, unit="us"))
+        cfg = dict(name="还原", model=1, code=code, params=meta["buggy_params"],
+                   mapping=dict(target=0, measure=1, rate=2, cmd_out=3))
+        status, data = _post_json("/api/project", dict(config=cfg, source=log["source"]))
+        self.assertEqual(status, 200, data.get("error"))
+        opts = dict(sample_id=data["sample_id"], start_index=0, fork_index=100)
+        report = _post_json("/api/verify_replay", opts)[1]["report"]
+        self.assertTrue(report["baseline_passed"], report["verdict"])
+        self.assertFalse(report["baseline_identity_verified"])
+
     def test_project(self):
         sid = "robocon_catapult"
         h, _, meta, code = server._load_dataset(sid)

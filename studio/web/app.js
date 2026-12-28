@@ -1252,7 +1252,7 @@
       <span>输出 <strong>${f.cmd_out == null ? "—" : Math.round(f.cmd_out)}</strong></span>
       <span>缓冲 <strong>${f.buf_j?.toFixed(1) ?? "—"}J</strong></span>
       <span class="t-gold">分叉 ${frameTimeStr(state.forkIdx)}</span>
-      <span class="${(f.p24v & 0x02) ? "" : "t-red"}">24V:${p24}</span>
+      <span class="${f.p24v == null || (f.p24v & 0x02) ? "" : "t-red"}">24V:${p24}</span>
     `;
   }
 
@@ -1709,7 +1709,7 @@
     const series = getScopeSeries();
     const lines = ["<strong>t = " + state.frames[idx].t.toFixed(3) + " ms</strong>"];
     for (const s of series) {
-      lines.push(`<span style="color:${s.color}">■</span> ${escaped(s.name)}: ${s.data[idx]?.toFixed(2) ?? "未记录"}`);
+      lines.push(`<span style="color:${s.color}">■</span> ${escaped(s.name)}: ${Number.isFinite(s.data[idx]) ? +s.data[idx].toPrecision(6) : "未记录"}`);
     }
     tip.innerHTML = lines.join("<br />");
     tip.classList.remove("hidden");
