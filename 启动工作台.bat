@@ -1,6 +1,9 @@
 @echo off
 setlocal
 chcp 65001 >nul
+rem Keep redirected Python output UTF-8 even on non-Chinese Windows.
+set "PYTHONUTF8=1"
+set "PYTHONIOENCODING=utf-8"
 title Mandom-Studio 离线调试工作台
 cd /d "%~dp0" || exit /b 1
 
