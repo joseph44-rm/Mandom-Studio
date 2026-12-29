@@ -77,6 +77,7 @@ def list_serial_ports() -> Dict[str, Any]:
             "device": str(p.device),
             "description": str(p.description or p.device),
             "hwid": str(p.hwid or ""),
+            "usb": getattr(p, "vid", None) is not None or "USB" in str(p.hwid).upper(),
         })
     ports.sort(key=lambda x: x["device"])
     return {

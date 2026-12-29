@@ -1269,7 +1269,13 @@
     $("btn-exec-sweep").addEventListener("click", runSweep);
 
     // 收黑匣子视图控制
-    $("btn-cap-refresh").addEventListener("click", refreshCapturePorts);
+    $("btn-cap-refresh").addEventListener("click", () => refreshCapturePorts());
+    $("cap-port").onchange = () => {
+      lostSelection = false;
+      $("cap-start-error").classList.add("hidden");
+      $("cap-port-hint").textContent = $("cap-port").value ? "请核对设备及发送端设置，点击开始后才会打开串口。" : "请选择实际连接的端口。";
+      updateCaptureStart();
+    };
     $("btn-cap-refresh-files").addEventListener("click", pollCaptureStatus);
     restoreCaptureSettings();
     $("cap-mode").onchange = () => { $("cap-start-error").classList.add("hidden"); syncCaptureMode(); pollCaptureStatus(); };
@@ -2640,7 +2646,10 @@
   // ==========================================
   function ensureCapturePolling() {
     if (state.captureTimer) return;
+    let ticks = 0;
     state.captureTimer = setInterval(() => {
+      if (++ticks % 5 === 0 && state.page === "capture" && !document.hidden &&
+          !state.captureRunning && !captureBusy && document.activeElement !== $("cap-port")) refreshCapturePorts(true);
       if (state.page === "capture" || state.captureRunning) {
         pollCaptureStatus();
       } else {
@@ -2656,44 +2665,46 @@
     }
   }
 
-  async function refreshCapturePorts() {
+  let refreshingPorts = false, portListKey = "", serialReady = false, lostSelection = false;
+  function updateCaptureStart() {
+    $("btn-cap-start").disabled = captureBusy || state.captureRunning || !serialReady || !$("cap-port").value;
+  }
+
+  async function refreshCapturePorts(background = false) {
+    if (refreshingPorts || captureBusy || state.captureRunning) return;
+    refreshingPorts = true;
+    const sel = $("cap-port"), hint = $("cap-port-hint");
     try {
-      const res = await fetch("/api/capture/ports");
-      const data = await res.json();
-      const warn = $("cap-pyserial-warn");
-      const sel = $("cap-port");
-      const hint = $("cap-port-hint");
-      const prev = sel.value;
-
-      if (!data.pyserial_available) {
-        warn.classList.remove("hidden");
-        $("btn-cap-start").disabled = true;
-      } else {
-        warn.classList.add("hidden");
-        $("btn-cap-start").disabled = state.captureRunning;
+      const data = await fetch("/api/capture/ports").then(r => r.json());
+      if (!data.ok) throw Error(data.error);
+      if (captureBusy || state.captureRunning) return;
+      const ports = (data.ports || []).sort((a,b) => Number(!!b.usb) - Number(!!a.usb));
+      serialReady = !!data.pyserial_available;
+      $("cap-pyserial-warn").classList.toggle("hidden", serialReady);
+      const key = JSON.stringify([serialReady, ports]);
+      if (background && key === portListKey) return;
+      portListKey = key;
+      const previous = sel.value;
+      const keep = previous && ports.some(p => p.device === previous);
+      if (previous) lostSelection = !keep;
+      const usb = ports.filter(p => p.usb);
+      sel.replaceChildren(new Option(ports.length ? "请选择设备端口" : "暂无可用串口", ""));
+      for (const p of ports) {
+        sel.add(new Option((p.usb ? "USB · " : "") + p.device + " — " + p.description, p.device));
       }
-
-      sel.innerHTML = "";
-      const ports = data.ports || [];
-      if (!ports.length) {
-        const opt = document.createElement("option");
-        opt.value = "";
-        opt.textContent = "（暂无可用串口）";
-        sel.appendChild(opt);
-      } else {
-        for (const p of ports) {
-          const opt = document.createElement("option");
-          opt.value = p.device;
-          opt.textContent = `${p.device} — ${p.description}`;
-          sel.appendChild(opt);
-        }
-        if (prev && ports.some((p) => p.device === prev)) {
-          sel.value = prev;
-        }
-      }
-      hint.textContent = data.hint || "";
+      if (keep) sel.value = previous;
+      else if (!lostSelection && usb.length === 1) sel.value = usb[0].device;
+      hint.textContent = data.hint || (lostSelection ? "原端口已断开，请重新选择设备。"
+        : sel.value ? "已选 " + sel.value + "，请核对设备。点击开始后才连接。"
+        : usb.length > 1 ? "检测到多个 USB 串口，请选择对应设备。"
+        : "未识别到 USB 串口。连接后会自动刷新，也可手动选端口。");
     } catch (e) {
-      $("cap-port-hint").textContent = "枚举串口失败：" + e.message;
+      serialReady = false;
+      portListKey = "";
+      hint.textContent = "枚举串口失败：" + e.message;
+    } finally {
+      refreshingPorts = false;
+      updateCaptureStart();
     }
   }
 
@@ -2810,7 +2821,7 @@
       errBox.classList.remove("hidden");
     } finally {
       captureBusy = false;
-      if (!state.captureRunning) $("btn-cap-start").disabled = false;
+      updateCaptureStart();
     }
   }
 
@@ -2831,6 +2842,7 @@
     } finally {
       captureBusy = false;
       $("btn-cap-stop").disabled = !state.captureRunning;
+      updateCaptureStart();
     }
   }
 
@@ -2903,7 +2915,14 @@
       if (data.hz) $("cap-hz").value = data.hz;
       if (data.channels) $("cap-channels").value = data.channels;
       if (data.baudrate) $("cap-baud").value = data.baudrate;
-      if (data.port) $("cap-port").value = data.port;
+      if (data.port) {
+        const sel = $("cap-port");
+        if (![...sel.options].some(opt => opt.value === data.port)) {
+          sel.add(new Option(data.port, data.port));
+          portListKey = "";
+        }
+        sel.value = data.port;
+      }
       if (data.channel_names && state.captureRunning) {
         const defaults = data.channel_names.every((name,i) => name === "CH" + (i+1));
         $("cap-names").value = defaults ? "" : data.channel_names.join(",");
@@ -2934,7 +2953,8 @@
     pill.textContent = meta.text;
     pill.className = "status-pill" + (meta.cls ? " " + meta.cls : "");
 
-    $("btn-cap-start").disabled = state.captureRunning || !data.pyserial_available;
+    updateCaptureStart();
+    $("btn-cap-refresh").disabled = state.captureRunning;
     $("btn-cap-stop").disabled = !state.captureRunning;
 
     const pct = Math.max(0, Math.min(100, Number(data.progress_pct || 0)));

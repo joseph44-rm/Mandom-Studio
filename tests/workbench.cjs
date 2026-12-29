@@ -236,8 +236,9 @@ async function main() {
     assert.equal(await p.inputValue("#val-kp"), "2");
     // 浏览器侧模拟串口状态，不打开测试机上的任何设备。
     let capture = {ok:true, mode:"mxpt", running:false, pyserial_available:true, latest_seq_id:0};
+    const ports = [{device:"COM3",description:"蓝牙",usb:false}];
     await p.route("**/api/capture/ports", r => r.fulfill({json:{
-      ok:true, pyserial_available:true, ports:[{device:"mock",description:"loop"}]}}));
+      ok:true, pyserial_available:true, ports}}));
     await p.route("**/api/capture/status", r => r.fulfill({json:capture}));
     await p.route("**/api/capture/start", r => {
       const req = r.request().postDataJSON();
@@ -251,6 +252,13 @@ async function main() {
       return r.fulfill({json:capture});
     });
     await p.click('.rail-btn[data-page="capture"]');
+    await p.waitForSelector('#cap-port option[value="COM3"]', {state:"attached"});
+    assert.equal(await p.inputValue("#cap-port"), "");
+    assert(await p.isDisabled("#btn-cap-start"));
+    ports.push({device:"mock",description:"loop",usb:true});
+    await p.click("#btn-cap-refresh");
+    await p.waitForFunction(() => document.querySelector("#cap-port").value === "mock");
+    assert.equal(capture.running, false);
     for (const mode of ["firewater", "justfloat", "mxpt"]) {
       await p.selectOption("#cap-mode", mode);
       assert.equal(await p.locator("#cap-hz").isVisible(), mode !== "mxpt");
@@ -272,6 +280,10 @@ async function main() {
     await p.waitForFunction(() => document.querySelector("#cap-live-hint").textContent.includes("停更"));
     await p.click("#btn-cap-stop");
     await p.waitForSelector("#cap-mode:enabled");
+    ports[1] = {device:"COM12",description:"other",usb:true};
+    await p.click("#btn-cap-refresh");
+    await p.waitForFunction(() => document.querySelector("#cap-port").value === "");
+    assert(await p.isDisabled("#btn-cap-start"));
     await p.reload();
     await p.click("#btn-go-capture");
     assert.equal(await p.inputValue("#cap-mode"), "justfloat");
