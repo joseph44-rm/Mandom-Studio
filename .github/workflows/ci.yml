@@ -38,3 +38,14 @@ jobs:
             git status --porcelain
             exit 1
           fi
+
+  arm:
+    name: Cortex-M4 / M7 · C99 SDK and Lite
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install cross compiler and headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-arm-none-eabi libnewlib-dev libnewlib-arm-none-eabi
+      - run: python3 tests/check_arm.py

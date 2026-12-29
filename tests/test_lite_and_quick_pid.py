@@ -156,7 +156,7 @@ int main(int argc, char **argv) {
             self.assertEqual(bfrms[bhdr.trigger_index].fault_flags, 1)
 
     def test_lite_snippet_multichannel_compile(self):
-        """P0-3: 验证 1/4/5/8/16 通道生成的极简代码均可直接通过 C99 严格编译。"""
+        """P0-3: 验证 1 到 16 通道生成的极简代码均可直接通过 C99 严格编译。"""
         cc = find_c_compiler()
         sdk_dir = ROOT / "sdk" / "c"
         stub = (
@@ -166,8 +166,8 @@ int main(int argc, char **argv) {
             "{ (void)u; (void)b; (void)l; (void)t; return 0; }\n"
         ).replace("#define", "\n#define")
         with tempfile.TemporaryDirectory() as tmp:
-            for ch in (1, 4, 5, 8, 16):
-                st, data = _post_json("/api/info", {}) if False else _get_json(f"/api/snippet_lite?hz=500&sec=1&ch={ch}")
+            for ch in range(1, 17):
+                st, data = _get_json(f"/api/snippet_lite?hz=500&sec=1&ch={ch}")
                 self.assertEqual(st, 200)
                 src = Path(tmp) / f"snip_{ch}.c"
                 obj = Path(tmp) / f"snip_{ch}.o"
