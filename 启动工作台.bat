@@ -23,7 +23,7 @@ if not defined PY_CMD (
     exit /b 1
 )
 
-"%PY_CMD%" %PY_ARGS% -c "import sys,importlib.util;sys.path.insert(0,'studio');import server;print('Python',sys.version.split()[0],sys.executable);print('GCC / Clang:',server.get_compiler_info()['version']);print('pyserial:', 'OK' if importlib.util.find_spec('serial') else '未安装，仅串口录制需要')"
+"%PY_CMD%" %PY_ARGS% studio\doctor.py "%~1"
 if errorlevel 1 (
     echo [错误] 请确认已完整解压工程，并检查上面的启动错误。
     if /i not "%~1"=="--check" pause

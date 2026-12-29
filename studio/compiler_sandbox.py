@@ -70,17 +70,33 @@ class MandomAlgoOutput(ctypes.Structure):
     ]
 
 
+BUNDLED_CC = ROOT_DIR / "runtime/gcc/bin/gcc.exe"
+
+
+def _compiler_env(path: str):
+    """仅在包内 GCC 子进程中隔离电脑上其他交叉编译工具链的搜索路径。"""
+    if Path(path) != BUNDLED_CC:
+        return None
+    env = os.environ.copy()
+    for key in ("GCC_EXEC_PREFIX", "COMPILER_PATH", "LIBRARY_PATH", "CPATH",
+                "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH", "OBJC_INCLUDE_PATH"):
+        env.pop(key, None)
+    windows = Path(env["SystemRoot"])
+    env["PATH"] = os.pathsep.join(map(str, (BUNDLED_CC.parent, windows / "System32", windows)))
+    return env
+
+
 def _can_run_compiler(path: str) -> bool:
     try:
         res = subprocess.run(
-            [path, "--version"],
+            [path, "--version"], env=_compiler_env(path), errors="replace",
             capture_output=True,
             text=True,
             timeout=4,
             check=False,
         )
         return res.returncode == 0
-    except OSError:
+    except (OSError, subprocess.TimeoutExpired):
         return False
 
 
@@ -94,14 +110,19 @@ def find_c_compiler() -> Optional[str]:
     if _COMPILER_SEARCHED:
         return _CACHED_COMPILER
 
+    # 完整包优先使用同目录工具链，主服务和每次新建的计算进程遵循同一规则。
+    if sys.platform == "win32" and BUNDLED_CC.is_file() and _can_run_compiler(str(BUNDLED_CC)):
+        _CACHED_COMPILER = str(BUNDLED_CC)
+        _COMPILER_SEARCHED = True
+        return _CACHED_COMPILER
+
     candidates: List[str] = []
     env_cc = os.environ.get("MANDOM_CC")
     if env_cc:
         candidates.append(env_cc)
 
-    # 优先检测常见开发工具链（包含 CLion 自带 MinGW，绕开部分环境 DLL 重定位问题）
+    # 源码版或轻量包继续探测本机工具链。
     known_win_paths = [
-        r"D:\CLion 2026.2.3.1\bin\mingw\bin\gcc.exe",
         r"C:\Program Files\JetBrains\CLion\bin\mingw\bin\gcc.exe",
         r"C:\msys64\mingw64\bin\gcc.exe",
         r"C:\msys64\ucrt64\bin\gcc.exe",
@@ -139,11 +160,12 @@ def get_compiler_info() -> Dict[str, Any]:
     if not cc:
         return {"available": False, "path": None, "version": "未检测到可用 GCC/Clang"}
     try:
-        res = subprocess.run([cc, "--version"], capture_output=True, text=True, timeout=4)
+        res = subprocess.run([cc, "--version"], capture_output=True, text=True, timeout=4,
+                             env=_compiler_env(cc), errors="replace")
         first_line = (res.stdout or res.stderr).splitlines()[0].strip() if (res.stdout or res.stderr) else "unknown"
     except Exception:
         first_line = "unknown"
-    return {"available": True, "path": cc, "version": first_line}
+    return {"available": True, "path": cc, "version": first_line, "bundled": Path(cc) == BUNDLED_CC}
 
 
 def make_param_struct(params: Dict[str, Any]) -> MandomAlgoParam:
@@ -238,7 +260,8 @@ def compile_c_algo(source_code: str, force_fresh_instance: bool = False) -> Comp
         cmd.append("-lm")
 
     t0 = time.perf_counter()
-    res = subprocess.run(cmd, capture_output=True, text=True, timeout=15, check=False)
+    res = subprocess.run(cmd, capture_output=True, text=True, timeout=15, check=False,
+                         env=_compiler_env(cc), errors="replace")
     elapsed_ms = (time.perf_counter() - t0) * 1000.0
     if res.returncode != 0 or not lib_path.exists():
         err_text = (res.stderr or res.stdout or "未知编译错误").strip()

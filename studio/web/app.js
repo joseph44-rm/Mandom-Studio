@@ -103,6 +103,10 @@
       const pill = $("cc-badge");
       if (data.ok && data.compiler && data.compiler.available) {
         pill.textContent = `热编译就绪 · ${data.compiler.version}`;
+        if (data.compiler.bundled) {
+          pill.textContent = "内置 GCC 就绪";
+          $("home-compiler").textContent = "已检测到内置 GCC，选择案例后可直接自检与推演。";
+        }
         pill.classList.remove("warn");
       } else {
         pill.textContent = "未检测到 GCC/Clang 编译器";
@@ -120,8 +124,8 @@
       $("settings-info").innerHTML = `
         <div>应用名称：<strong>${data.app} V${data.version}</strong></div>
         <div>独立监听端口：<strong>http://127.0.0.1:${data.port}/</strong>（已避开 8765 等仿真端口）</div>
-        <div>C 热编译器：<strong>${data.compiler ? data.compiler.version : "未知"}</strong></div>
-        <div>编译器路径：<code>${(data.compiler && data.compiler.path) || "未找到"}</code></div>
+        <div>C 热编译器：<strong>${data.compiler?.bundled ? "内置 · " : ""}${escaped(data.compiler?.version || "未知")}</strong></div>
+        <div>编译器路径：<code>${escaped(data.compiler?.path || "未找到")}</code></div>
         <div>开源仓库：<a href="${data.repo}" target="_blank">${data.repo}</a></div>
       `;
     } catch (e) {
