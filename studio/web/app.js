@@ -58,7 +58,7 @@
       p.classList.toggle("active", p.id === `page-${pageName}`);
     });
     const titles = {
-      home: "物理世界的 6 秒“Ctrl+Z”与平行宇宙调试应用",
+      home: "离线调试工作台",
       studio: "全息 3D 还原 · 双线示波器 · C 代码平行宇宙推演",
       capture: "USB CDC / 串口可靠分包接收并自动保存 .mandom",
       connect: "STM32F4 / H7 极简 C99 黑匣子一键接入代码生成器",
@@ -87,7 +87,7 @@
     bindEvents();
     await loadInfo();
     await loadSamplesList();
-    if (state.samples.length > 0) {
+    if (!datasetVersion && state.samples.length > 0) {
       await loadSample(state.samples[0].id);
     }
     refreshSnippet();
@@ -135,7 +135,7 @@
     state.samples = data.samples || [];
     const sel = $("sample-select");
     sel.innerHTML = "";
-    const current = new Option("当前日志", "");
+    const current = new Option(state.source?.filename || "当前日志", "");
     current.disabled = true;
     sel.add(current);
     const homeGrid = $("home-sample-cards");
@@ -432,7 +432,10 @@
     state.playIdx = state.forkIdx;
     state.playTime = state.axis.times[state.playIdx] || 0;
 
-    $("sample-select").options[0].textContent = data.source?.filename || "当前日志";
+    const current = $("sample-select").options[0];
+    if (current) current.textContent = data.source?.filename || "当前日志";
+    $("btn-enter-studio").textContent = "返回调试台";
+    $("btn-enter-studio").title = data.meta.title;
     $("sample-select").value = state.samples.some((s) => s.id === data.sample_id) ? data.sample_id : "";
     $("scene-title").textContent = data.meta.title;
     const fmtTag = data.meta.is_csv ? `CSV · ${data.header.sample_rate_hz} Hz` : data.header.is_v2 ? `V2.0 · ${data.header.channels.length}通道 · ${data.header.frame_size}B/帧` : data.header.robot_type_name.split("（")[0];
@@ -789,6 +792,19 @@
     });
     $("rail-home-logo").addEventListener("click", () => switchPage("home"));
     $("btn-enter-studio").addEventListener("click", () => switchPage("studio"));
+    $("btn-demo-pid").onclick = () => {
+      const rows = ["t_us,target,measure,gyro,out"];
+      for (let i = 0; i < 1200; i++) {
+        const t = i / 200;
+        const target = 20 * Math.sin(3*t) + 5 * Math.sin(12*t);
+        const measure = 19 * Math.sin(3*t - .18) + 3 * Math.sin(12*t - .6);
+        const rate = 57 * Math.cos(3*t - .18) + 36 * Math.cos(12*t - .6);
+        const out = 2 * (target - measure) - .1 * rate;
+        rows.push([i*5000, target, measure, rate, out].join(","));
+      }
+      handleUploadFile(new File([rows.join("\n")], "模拟练习-200Hz.csv"), {header:true, time:0, unit:"us"});
+    };
+    $("btn-go-capture").onclick = () => switchPage("capture");
     $("btn-go-connect").addEventListener("click", () => switchPage("connect"));
     $("home-file-input").addEventListener("change", (e) => {
       const f = e.target.files[0];
@@ -1343,10 +1359,16 @@
     return {time:time.value === "" ? null : Number(time.value), unit:unit.value, hz:Number(hz.value), header:head.checked};
   }
 
-  async function handleUploadFile(file) {
+  async function handleUploadFile(file, demoOptions) {
     const version = ++datasetVersion;
-    resetQuickPidUI();
-    invalidateAnalysis();
+    try {
+      await importFile(file, version, demoOptions);
+    } catch (err) {
+      if (version === datasetVersion) alert("无法打开文件，请检查文件和本地服务。" + err.message);
+    }
+  }
+
+  async function importFile(file, version, demoOptions) {
     if (file.name.toLowerCase().endsWith(".mandomproj")) {
       try { await openProject(file, () => version === datasetVersion); }
       catch (err) { alert("打开工程失败 " + err.message); }
@@ -1357,8 +1379,8 @@
     let binary = "";
     for (let i = 0; i < bytes.length; i += 32768) binary += String.fromCharCode(...bytes.subarray(i,i+32768));
     const b64 = btoa(binary);
-    let csv_options;
-    if (/\.(csv|tsv)$/i.test(file.name)) {
+    let csv_options = demoOptions;
+    if (!demoOptions && /\.(csv|tsv)$/i.test(file.name)) {
       try { csv_options = await csvSettings(b64, version); }
       catch (err) { alert("读取表格失败 " + err.message); return; }
       if (!csv_options || version !== datasetVersion) return;
@@ -1375,6 +1397,7 @@
       return;
     }
     applyLoadedDataset(data);
+    if (demoOptions) $("scene-bug").textContent = "模拟练习 · 先估算初值，再计算输出对比。预期 Kp = 2、Ki = 0、Kd = 0.1。";
     switchPage("studio");
   }
 

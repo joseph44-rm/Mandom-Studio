@@ -63,7 +63,7 @@
         <div class="brand">
           <div>
             <div class="brand-title">Mandom-Studio <span class="badge-tag">V1.2</span></div>
-            <div class="brand-sub" id="topbar-sub">物理世界的 6 秒“Ctrl+Z”与平行宇宙调试应用</div>
+            <div class="brand-sub" id="topbar-sub">离线调试工作台</div>
           </div>
         </div>
 
@@ -98,50 +98,32 @@
         <div class="home-scroll">
           <div class="hero-card">
             <div class="hero-left">
-              <div class="hero-kicker">MNDM V1.0 · ROBOMASTER / ROBOCON 专属工具</div>
-              <h1>给机器人装上物理世界的<br /><span>“6 秒时间倒流”</span>调试器</h1>
-              <p class="hero-desc">
-                受 <strong>Betaflight Blackbox</strong>、<strong>PlotJuggler</strong>、<strong>Foxglove</strong>、<strong>Rerun.io</strong>
-                及 <strong>rm-controls</strong> 等开源工程启发，专为 STM32 嵌入式机器人打造的独立黑匣子回放与 C 代码平行宇宙推演应用。
-              </p>
+              <div class="hero-kicker">MANDOM STUDIO · 离线调试</div>
+              <h1>从一段记录开始调试</h1>
+              <p class="hero-desc">有日志就直接打开。CSV / TSV 每行一帧，有时间列请核对单位，没有时间列请填实际采样率。也支持 .mandom、.bin 和已保存的工程。</p>
               <div class="hero-actions">
-                <button class="btn btn-run-gold hero-cta" id="btn-enter-studio">
-                  进入调试台
-                </button>
-                <label class="btn btn-secondary hero-cta-sec">
-                  导入 CSV / VOFA+ / 工程
+                <label class="btn btn-run-gold hero-cta file-btn">
+                  打开日志 / 工程
                   <input type="file" accept=".mandom,.bin,.csv,.tsv,.mandomproj" hidden id="home-file-input" />
                 </label>
-                <button class="btn btn-secondary hero-cta-sec" id="btn-go-connect">
-                  生成 STM32 接入代码
-                </button>
+                <button class="btn btn-secondary hero-cta-sec" id="btn-enter-studio">进入调试台</button>
+              </div>
+              <div class="hero-actions">
+                <button class="btn btn-secondary" id="btn-go-capture">串口录制 · VOFA+ / MXPT</button>
+                <button class="btn btn-secondary" id="btn-go-connect">生成 STM32 接入代码</button>
               </div>
             </div>
-            <div class="hero-right">
-              <div class="hero-stat-grid">
-                <div class="hero-stat">
-                  <div class="stat-num">96 B</div>
-                  <div class="stat-lbl">单帧定长黑匣子开销</div>
-                </div>
-                <div class="hero-stat">
-                  <div class="stat-num">5 s</div>
-                  <div class="stat-lbl">默认环形冻结窗口</div>
-                </div>
-                <div class="hero-stat">
-                  <div class="stat-num">C99</div>
-                  <div class="stat-lbl">零 malloc 车端 SDK</div>
-                </div>
-                <div class="hero-stat">
-                  <div class="stat-num">RK4</div>
-                  <div class="stat-lbl">系统辨识平行宇宙</div>
-                </div>
-              </div>
+            <div class="hero-stat">
+              <div class="hero-kicker">首次练习 · 无需硬件或编译器</div>
+              <h2>用模拟日志试调 PID</h2>
+              <p class="hero-desc">先「估算初值」，再「计算输出对比」。打开实时预览，微调 Kp，观察输出误差的变化。</p>
+              <button class="btn btn-green-outline" id="btn-demo-pid">打开 200 Hz 练习日志</button>
             </div>
           </div>
 
           <div class="section-head">
-            <h2>内置 RoboMaster 实战翻车诊断包</h2>
-            <span class="muted-text">点击任意卡片直接打开完整黑匣子切片并开始倒流推演</span>
+            <h2>内置案例 · 深度分析</h2>
+            <span class="muted-text">选一个案例，先自检，再填入参考参数并运行推演（需要 GCC 或 Clang）</span>
           </div>
           <div id="home-sample-cards" class="sample-card-grid"></div>
 
@@ -275,7 +257,7 @@
                   <input type="radio" name="sim-mode" value="independent_rollout" />
                   <span>独立闭环预测<br /><small>无未来反馈</small></span>
                 </label>
-                <label class="mode-radio" title="固定历史传感器输入重跑新控制器，零物理模型误差对比输出变化">
+                <label class="mode-radio" title="固定历史传感器输入重跑新控制器，仅对比输出变化">
                   <input type="radio" name="sim-mode" value="shadow" />
                   <span>开环影子回放<br /><small>固定历史输入重跑</small></span>
                 </label>

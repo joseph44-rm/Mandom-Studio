@@ -124,6 +124,21 @@ async function main() {
     await p.click("#project-close");
     await p.click('#layout-toggle [data-layout="full"]');
     assert(await p.locator(".panel-3d").isVisible());
+    await p.click("#rail-home-logo");
+    await p.click("#btn-demo-pid");
+    await p.waitForSelector('#page-studio[data-layout="quick"].active');
+    assert.match(await p.innerText("#robot-badge"), /200 Hz/);
+    await p.click("#btn-qpid-est");
+    await p.waitForFunction(() => document.querySelector("#qpid-kp").value === "2");
+    assert.equal(await p.inputValue("#qpid-kd"), "0.1");
+    await p.click("#btn-qpid-run");
+    await p.waitForSelector("#btn-qpid-clear:visible");
+    assert.match(await p.innerText("#qpid-result"), /1200 帧.*RMSE=0，/);
+    await p.setInputFiles("#file-input", {name:"other.csv", mimeType:"text/csv", buffer:Buffer.from("a,b\\n1,2\\n3,4")});
+    await p.waitForSelector("#csv-dialog[open]");
+    await p.keyboard.press("Escape");
+    await p.waitForSelector("#csv-dialog:not([open])", {state:"attached"});
+    assert(await p.isVisible("#btn-qpid-clear"));
     await p.click('.rail-btn[data-page="capture"]');
     for (const mode of ["firewater", "justfloat", "mxpt"]) {
       await p.selectOption("#cap-mode", mode);

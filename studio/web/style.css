@@ -485,12 +485,11 @@ html, body {
 .hero-cta { width: auto; padding: 8px 16px; }
 .hero-cta-sec { padding: 8px 14px; }
 
-.hero-stat-grid {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 8px;
-  height: 100%;
-  align-content: center;
+.app-main:has(#page-studio:not(.active)) .topbar-controls { display: none; }
+.hero-actions + .hero-actions { margin-top: 10px; }
+.hero-stat h2 { color: var(--text-strong); font-size: 16px; margin: 12px 0 8px; }
+@media (max-width: 920px) {
+  .hero-card { grid-template-columns: 1fr; padding: 18px; gap: 16px; }
 }
 
 .hero-stat {
@@ -499,15 +498,6 @@ html, body {
   border-radius: 6px;
   padding: 14px 16px;
 }
-
-.stat-num {
-  font-family: var(--font-mono);
-  font-size: 22px;
-  font-weight: 600;
-  color: var(--text-strong);
-}
-
-.stat-lbl { font-size: 11px; color: var(--text-subtle); margin-top: 4px; }
 
 .section-head {
   display: flex;

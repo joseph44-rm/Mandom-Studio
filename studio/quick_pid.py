@@ -173,7 +173,7 @@ def run_quick_pid(
     start_index: int = 0,
     end_index: Optional[int] = None,
 ) -> Dict[str, Any]:
-    """执行免编译内置 PID 开环重算（固定历史输入，零物理模型误差；公式与 algo_wrap.py 严格一致）。"""
+    """执行免编译内置 PID 开环重算（固定历史输入）。"""
     tgt = _extract_channel(frames, mapping.get("target"))
     meas = _extract_channel(frames, mapping.get("measure"))
     cmd_real = _extract_channel(frames, mapping.get("cmd_out"))
@@ -292,7 +292,7 @@ def run_quick_pid(
             cnt_cmp += 1
 
     rmse = math.sqrt(sq_err / cnt_cmp) if cnt_cmp > 0 else None
-    note = "免编译内置 PID 开环重算（固定历史输入，零物理模型误差；不替代闭环或实车验证）。"
+    note = "仅对比相同历史输入下的输出。误差小表示更接近原控制器，不能说明实车表现更好。"
     if gap_frames:
         note = f"检测到 {gap_frames} 处时间断层/异常（已断开微分与前馈差分并跳过积分）。" + note
     return {
