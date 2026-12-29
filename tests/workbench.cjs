@@ -93,7 +93,26 @@ async function main() {
     await p.selectOption("#log-source", "original");
     await p.click("#log-apply");
     await p.waitForFunction(() => document.querySelector("#log-settings").textContent.includes("1000 Hz"));
+    // Keep an old request in flight across a dataset change, then release it last.
+    let release;
+    const blocked = new Promise(resolve => { release = resolve; });
+    const intercepted = p.waitForRequest("**/api/quick_pid");
+    await p.route("**/api/quick_pid", async route => {
+      const response = await route.fetch();
+      await blocked;
+      await route.fulfill({response});
+    }, {times:1});
+    await p.click("#btn-qpid-run");
+    await intercepted;
     await openCSV("fixed.csv", false);
+    const done = p.waitForResponse(res => res.url().endsWith("/api/quick_pid"));
+    release();
+    await (await done).finished();
+    await p.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    assert.doesNotMatch(await p.innerText("#scope-legend"), /快速 PID 输出/);
+    assert.equal(await p.inputValue("#qpid-kp"), "1");
+    assert(!await p.isChecked("#qpid-live"));
+    assert(!await p.isDisabled("#slide-ki"));
     await p.click("#log-settings");
     await p.fill("#log-hz", "500");
     await p.click("#log-apply");
