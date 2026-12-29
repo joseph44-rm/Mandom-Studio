@@ -135,6 +135,9 @@
     state.samples = data.samples || [];
     const sel = $("sample-select");
     sel.innerHTML = "";
+    const current = new Option("当前日志", "");
+    current.disabled = true;
+    sel.add(current);
     const homeGrid = $("home-sample-cards");
     homeGrid.innerHTML = "";
 
@@ -416,6 +419,7 @@
     state.playIdx = state.forkIdx;
     state.playTime = state.axis.times[state.playIdx] || 0;
 
+    $("sample-select").options[0].textContent = data.source?.filename || "当前日志";
     $("sample-select").value = state.samples.some((s) => s.id === data.sample_id) ? data.sample_id : "";
     $("scene-title").textContent = data.meta.title;
     const fmtTag = data.meta.is_csv ? `CSV · ${data.header.sample_rate_hz} Hz` : data.header.is_v2 ? `V2.0 · ${data.header.channels.length}通道 · ${data.header.frame_size}B/帧` : data.header.robot_type_name.split("（")[0];
@@ -503,6 +507,7 @@
     clearTimeout(previewTimer);
     qpidVersion++;
     state.quickPidResult = null;
+    if (state.frames.length) updateTelemetry(state.playIdx);
     $("btn-qpid-clear")?.classList.add("hidden");
     const card = $("qpid-result");
     if (card) {
@@ -624,6 +629,7 @@
         return;
       }
       state.quickPidResult = data.result;
+      updateTelemetry(state.playIdx);
       if (mapping.cmd_out?.startsWith("ch:")) {
         const index = Number(mapping.cmd_out.slice(3));
         if (!state.activeCustomCh.includes(index)) {
@@ -892,6 +898,7 @@
       el.addEventListener("input", () => {
         if (el.id === "qpid-mode") syncQuickPidMode();
         pidInputsChanged();
+        if (el.tagName === "SELECT") renderAll();
       });
     });
     $("qpid-live").onchange = () => {
@@ -1105,7 +1112,7 @@
     // 收黑匣子视图控制
     $("btn-cap-refresh").addEventListener("click", refreshCapturePorts);
     $("btn-cap-refresh-files").addEventListener("click", pollCaptureStatus);
-    $("cap-mode").onchange = syncCaptureMode;
+    $("cap-mode").onchange = () => { syncCaptureMode(); pollCaptureStatus(); };
     $("btn-cap-start").addEventListener("click", startCapture);
     $("btn-cap-stop").addEventListener("click", stopCapture);
     $("btn-cap-save-pending").addEventListener("click", savePendingCapture);
@@ -1622,9 +1629,43 @@
     drawTimeline(idx);
   }
 
+  // 观测日志没有固定控制字段。快速模式的读数直接取自用户选中的通道。
+  function quickTracks() {
+    if (state.layoutMode !== "quick" || !state.header?.channels?.length) return null;
+    return ["target", "measure", "cmd"].map((key, i) => {
+      const spec = $("qpid-" + key).value;
+      const index = spec.startsWith("ch:") ? Number(spec.slice(3)) : -1;
+      const channel = state.header.channels[index];
+      return {
+        label: ["目标", "反馈", "输出"][i],
+        name: channel?.name,
+        color: channel?.color || "#8a8a93",
+        get: f => f.ch?.[index],
+      };
+    });
+  }
+
   function updateTelemetry(idx) {
     const f = state.frames[idx];
     const s = state.simResult && state.simResult.series;
+    const quick = quickTracks();
+    if (quick) {
+      const bar = $("telemetry-bar");
+      bar.replaceChildren();
+      const values = [f.t.toFixed(3) + " ms", ...quick.map(tr => {
+        const v = tr.get(f);
+        return tr.label + " " + (Number.isFinite(v) ? +v.toPrecision(6) : "—");
+      })];
+      const cmd = state.quickPidResult?.series.cmd_out[idx];
+      if (Number.isFinite(cmd)) values.push("试算 " + +cmd.toPrecision(6));
+      values.forEach((text,i) => {
+        const item = document.createElement("span");
+        item.textContent = text;
+        item.title = quick[i-1]?.name || text;
+        bar.append(item);
+      });
+      return;
+    }
     const simM = s ? s.measure[idx] : null;
     const p24 = f.p24v == null ? "未记录" : (f.p24v & 0x02) ? "正常" : "底盘断电!";
     $("telemetry-bar").innerHTML = `
@@ -2216,14 +2257,22 @@
     const n = state.frames.length;
     const toX = (i) => padL + state.axis.ratio(i) * pw;
 
+    const quick = quickTracks();
     const tracks = [
-      { label: "跟踪响应", y: 8, h: 24, color: "rgba(255,255,255,0.025)" },
-      { label: "控制输出", y: 36, h: 24, color: "rgba(255,255,255,0.02)" },
-      { label: "功率/视觉", y: 64, h: 24, color: "rgba(255,255,255,0.025)" },
-      { label: "故障红点", y: 92, h: 22, color: "rgba(212,106,106,0.04)" },
+      { label: "跟踪响应", color: "rgba(255,255,255,0.025)" },
+      { label: "控制输出", color: "rgba(255,255,255,0.02)" },
+      { label: "功率/视觉", color: "rgba(255,255,255,0.025)" },
+      { label: "故障红点", color: "rgba(212,106,106,0.04)" },
     ];
 
     ctx.font = "10.5px " + getComputedStyle(document.body).getPropertyValue("--font-ui");
+    // 事件条换行后按剩余高度分配轨道，保留最下面的触发标记。
+    const height = Math.max(1, (h - 10) / tracks.length);
+    tracks.forEach((tr, i) => {
+      tr.y = 5 + i * height;
+      tr.h = Math.max(1, height - 3);
+      if (quick?.[i]) tr.label = quick[i].label;
+    });
     for (const tr of tracks) {
       ctx.fillStyle = "#18181b";
       ctx.fillRect(0, tr.y, padL - 4, tr.h);
@@ -2260,9 +2309,12 @@
       ctx.stroke();
     };
 
-    drawMiniLine(tracks[0].y, tracks[0].h, (f) => f.measure, "#d46a6a");
-    drawMiniLine(tracks[1].y, tracks[1].h, (f) => f.cmd_out, "#c9a24b");
-    drawMiniLine(tracks[2].y, tracks[2].h, (f) => f.buf_j, "#52b086");
+    const lines = quick || [
+      {get:f => f.measure, color:"#d46a6a"},
+      {get:f => f.cmd_out, color:"#c9a24b"},
+      {get:f => f.buf_j, color:"#52b086"},
+    ];
+    lines.forEach((tr,i) => drawMiniLine(tracks[i].y, tracks[i].h, tr.get, tr.color));
 
     ctx.fillStyle = "#7a9fc7";
     for (const i of state.axis.marks) ctx.fillRect(toX(i), 3, 1, 5);

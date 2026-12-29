@@ -73,6 +73,8 @@ async function main() {
     await p.waitForSelector("#btn-qpid-clear:visible");
     assert.equal(calls, 1);
     assert.equal(await p.inputValue("#qpid-kp"), "1.5");
+    assert.match(await p.innerText("#telemetry-bar"), /试算/);
+    assert.match(await p.locator("#sample-select option:checked").innerText(), /test.csv/);
     await p.uncheck("#qpid-live");
     await p.fill("#qpid-kp", "3");
     assert.doesNotMatch(await p.innerText("#scope-legend"), /快速 PID 输出/);
