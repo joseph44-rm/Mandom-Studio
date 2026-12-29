@@ -215,6 +215,7 @@ def run_quick_pid(
     sq_err = 0.0
     cnt_cmp = 0
     max_abs_err = 0.0
+    max_err_index = None
     peak_sim = 0.0
     peak_real = 0.0
     sat_frames = 0
@@ -287,7 +288,9 @@ def run_quick_pid(
             r_v = float(cmd_real[i])
             diff = abs(out - r_v)
             sq_err += diff * diff
-            max_abs_err = max(max_abs_err, diff)
+            if diff > max_abs_err:
+                max_abs_err = diff
+                max_err_index = i
             peak_real = max(peak_real, abs(r_v))
             cnt_cmp += 1
 
@@ -303,6 +306,7 @@ def run_quick_pid(
         "compared_frames": cnt_cmp,
         "gap_frames": gap_frames,
         "rmse_cmd": round(rmse, 4) if rmse is not None else None,
+        "max_err_index": max_err_index,
         "max_abs_err": round(max_abs_err, 4) if cnt_cmp > 0 else None,
         "peak_real_cmd": round(peak_real, 4) if cnt_cmp > 0 else None,
         "peak_sim_cmd": round(peak_sim, 4),

@@ -528,7 +528,7 @@
     qpidVersion++;
     state.quickPidResult = null;
     if (state.frames.length) updateTelemetry(state.playIdx);
-    $("btn-qpid-clear")?.classList.add("hidden");
+    $("qpid-actions").classList.add("hidden");
     const card = $("qpid-result");
     if (card) {
       card.className = "verdict-card";
@@ -586,6 +586,31 @@
     resetQuickPidUI();
   }
 
+  function pidValue(frame, spec) {
+    if (!spec) return null;
+    return spec.startsWith("ch:") ? frame.ch?.[Number(spec.slice(3))] : frame[spec];
+  }
+
+  function exportPidCsv() {
+    const result = state.quickPidResult;
+    if (!result) return;
+    const {mapping, series, params} = result;
+    const rows = [["t_us", "target", "measure", "rate", "cmd_out", "pid_out", "pid_minus_actual",
+      "pid_p", "pid_i", "pid_d", "pid_mode", ...Object.keys(params)].join(",")];
+    const settings = [result.mode, ...Object.values(params)].join(",");
+    state.frames.forEach((frame, i) => {
+      const actual = pidValue(frame, mapping.cmd_out), out = series.cmd_out[i];
+      const delta = Number.isFinite(out) && Number.isFinite(actual) ? +(out - actual).toFixed(6) : "";
+      rows.push([Math.round(frame.t * 1000), pidValue(frame, mapping.target), pidValue(frame, mapping.measure),
+        pidValue(frame, mapping.rate), actual, out, delta, series.p_term[i], series.i_term[i], series.d_term[i], settings].join(","));
+    });
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(new Blob([rows.join("\r\n")], {type:"text/csv;charset=utf-8"}));
+    link.download = (state.source?.filename || "log").replace(/\.[^.]+$/, "") + "-PID.csv";
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  }
+
   async function runQuickPid(action = "run") {
     if (!state.sampleId || !state.frames.length) return;
     const redraw = !!state.quickPidResult;
@@ -641,7 +666,7 @@
         card.textContent = `已填入估算初值（样本 ${e.samples} 帧）：Kp=${e.kp}, Ki=${e.ki}, Kd=${e.kd}。${e.note}`;
         return;
       }
-      state.quickPidResult = data.result;
+      state.quickPidResult = {...data.result, mapping, params:body.params};
       updateTelemetry(state.playIdx);
       if (mapping.cmd_out?.startsWith("ch:")) {
         const index = Number(mapping.cmd_out.slice(3));
@@ -649,9 +674,10 @@
           state.activeCustomCh.push(index);
           buildCustomChannelPills(state.header.channels);
         }
-        if (state.scopeView !== "custom") $("tab-custom-channels").click();
+        if (!["custom", "output"].includes(state.scopeView)) $("tab-custom-channels").click();
       }
-      $("btn-qpid-clear").classList.remove("hidden");
+      $("qpid-actions").classList.remove("hidden");
+      $("btn-qpid-peak").classList.toggle("hidden", !data.result.max_abs_err);
       card.className = "verdict-card good";
       const r = data.result;
       card.textContent = r.has_real_cmd
@@ -931,6 +957,18 @@
     $("qpid-live").onchange = () => {
       if ($("qpid-live").checked) pidInputsChanged();
       else if (!state.quickPidResult) resetQuickPidUI();
+    };
+    $("btn-qpid-export").onclick = exportPidCsv;
+    $("btn-qpid-focus").onclick = () => {
+      if (state.scopeStack) $("scope-stack").click();
+      if (state.scopeNormalize) $("scope-norm").click();
+      document.querySelector('#scope-tabs [data-view="output"]').click();
+    };
+    $("btn-qpid-peak").onclick = () => {
+      const idx = state.quickPidResult?.max_err_index;
+      if (!Number.isInteger(idx)) return;
+      $("btn-qpid-focus").click();
+      stepFrame(idx - state.playIdx);
     };
     $("btn-qpid-clear").addEventListener("click", () => {
       resetQuickPidUI("已清除快速 PID 输出曲线。");
@@ -1947,7 +1985,8 @@
   // 播放和鼠标移动时复用当前视图的列，切换数据、通道或推演结果才重新展开。
   let scopeCache;
   function getScopeSeries() {
-    const key = state.scopeView + ":" + state.activeCustomCh.join(",");
+    const key = [state.scopeView, state.layoutMode, state.activeCustomCh.join(","),
+      $("qpid-target").value, $("qpid-measure").value, $("qpid-cmd").value].join(":");
     const qpid = state.quickPidResult;
     if (scopeCache?.frames !== state.frames || scopeCache.key !== key || scopeCache.sim !== state.simResult || scopeCache.qpid !== qpid) {
       scopeCache = { frames: state.frames, sim: state.simResult, qpid, key, series: buildScopeSeries().filter(s => s.data.some(Number.isFinite)) };
@@ -1978,6 +2017,10 @@
       }
       return list;
     }
+    const tracks = quickTracks();
+    if (state.scopeView === "tracking" && tracks) {
+      return tracks.slice(0, 2).map(tr => ({name:tr.label + " · " + tr.name, color:tr.color, data:f.map(tr.get)}));
+    }
     if (state.scopeView === "tracking") {
       const list = [
         { name: "目标", color: "#629ed4", data: f.map((x) => x.target), dash: [4, 3] },
@@ -1987,6 +2030,17 @@
       return list;
     }
     if (state.scopeView === "output") {
+      // 使用本次计算的实际通道，不把默认映射或其他控制器的分项混入输出对比。
+      const pid = state.quickPidResult;
+      if (pid || tracks) {
+        const actual = pid ? pid.mapping.cmd_out : $("qpid-cmd").value;
+        const pair = [];
+        if (actual) pair.push({name:"真实输出", color:"#d46a6a", data:f.map(frame => pidValue(frame, actual))});
+        if (s && state.layoutMode === "full")
+          pair.push({name:"新代码输出", color:"#52b086", data:s.cmd_out, lw:2});
+        if (pid) pair.push({name:"快速 PID 输出", color:"#e4e4e7", data:pid.series.cmd_out, dash:[4, 3], lw:1.8});
+        return pair;
+      }
       const list = [
         { name: "真实输出", color: "#d46a6a", data: f.map((x) => x.cmd_out) },
         { name: "P 项", color: "#629ed4", data: f.map((x) => x.p), dash: [5, 2] },
@@ -1994,9 +2048,6 @@
         { name: "D 项", color: "#d48d59", data: f.map((x) => x.d), dash: [2, 2] },
       ];
       if (s) list.push({ name: "新代码输出", color: "#52b086", data: s.cmd_out, lw: 2.0 });
-      if (state.quickPidResult) {
-        list.push({ name: "快速 PID 输出", color: "#e4e4e7", data: state.quickPidResult.series.cmd_out, dash: [4, 3], lw: 1.8 });
-      }
       return list;
     }
     if (state.scopeView === "power") {
@@ -2049,6 +2100,8 @@
   }
 
   function drawScope() {
+    document.querySelector('#scope-tabs [data-view="output"]').textContent =
+      state.quickPidResult || quickTracks() ? "输出对比" : "输出与 P/I/D";
     $("custom-ch-bar").classList.toggle("hidden", state.scopeView !== "custom");
     const scopeCanvas = $("canvas-scope");
     const wrap = $("scope-wrap");

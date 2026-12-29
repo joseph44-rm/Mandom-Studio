@@ -308,7 +308,7 @@
               </div>
 
               <div id="itab-quickpid" class="itab-body">
-                <p class="qpid-desc">免装 GCC、免改 C 代码。选好通道后直接调 <code>Kp / Ki / Kd</code>，在固定历史输入下秒看控制器输出对比。</p>
+                <p class="qpid-desc">选目标和反馈即可试算。估算初值还需选历史输出。限幅填 0 表示不限幅。</p>
                 <div class="qpid-grid">
                   <label><span>模式</span>
                     <select id="qpid-mode" class="ctrl-input">
@@ -335,7 +335,12 @@
                   <button type="button" id="btn-qpid-est" class="btn btn-xs btn-secondary">估算初值</button>
                   <button type="button" id="btn-qpid-run" class="btn btn-xs btn-run-gold">计算输出对比</button>
                 </div>
-                <button type="button" id="btn-qpid-clear" class="btn btn-xs btn-secondary hidden" style="width:100%;margin-bottom:6px;">清除快速 PID 曲线</button>
+                <div id="qpid-actions" class="hidden">
+                  <button id="btn-qpid-focus" class="btn btn-xs btn-secondary">只看输出</button>
+                  <button id="btn-qpid-peak" class="btn btn-xs btn-secondary">定位最大误差</button>
+                  <button id="btn-qpid-export" class="btn btn-xs btn-secondary" title="导出历史输入、实测与试算输出、差值和本次参数">导出 CSV</button>
+                  <button id="btn-qpid-clear" class="btn btn-xs btn-secondary">清除</button>
+                </div>
                 <div id="qpid-result" class="verdict-card">选择通道并点击「计算输出对比」，结果会直接叠画在示波器上。</div>
               </div>
 

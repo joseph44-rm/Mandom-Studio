@@ -59,7 +59,16 @@ async function main() {
     await p.click("#btn-qpid-run");
     await p.waitForSelector("#btn-qpid-clear:visible");
     assert.match(await p.innerText("#scope-legend"), /快速 PID 输出/);
+    await p.click("#btn-qpid-peak");
+    assert.match(await p.innerText("#telemetry-bar"), /79\.000 ms/);
+    assert.match(await p.innerText("#scope-legend"), /真实输出.*快速 PID 输出/s);
+    const getCsv = p.waitForEvent("download");
+    await p.click("#btn-qpid-export");
+    const exported = require("node:fs").readFileSync(await (await getCsv).path(), "utf8").trim().split(/\r?\n/);
+    assert.equal(exported.length, 81);
+    assert.deepEqual(exported[80].split(",").slice(0,7), ["79000","79","80","81","82","-1","-83"]);
     await p.click("#btn-qpid-clear");
+    assert(!await p.isVisible("#btn-qpid-export"));
     assert.doesNotMatch(await p.innerText("#scope-legend"), /快速 PID 输出/);
     let calls = 0;
     p.on("request", req => { if (req.url().endsWith("/api/quick_pid")) calls++; });

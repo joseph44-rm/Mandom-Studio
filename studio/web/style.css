@@ -1734,3 +1734,6 @@ html, body {
 #project-dialog summary { cursor: pointer; }
 #project-dialog textarea { height: clamp(110px, 18vh, 210px); }
 #project-dialog footer { position: sticky; bottom: 0; background: inherit; padding: 6px 0; }
+
+#qpid-actions { display: flex; gap: 4px; flex-wrap: wrap; margin-bottom: 6px; }
+#qpid-actions .btn { flex: 1 0 auto; padding-inline: 5px; }
