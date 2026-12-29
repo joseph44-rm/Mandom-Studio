@@ -931,7 +931,7 @@ class MandomHandler(BaseHTTPRequestHandler):
                 auto_save = bool(body.get("auto_save", True))
                 st = CAPTURE_MANAGER.start(port=port, baudrate=baud, auto_save=auto_save,
                                            mode=body.get("mode", "mxpt"), hz=int(body.get("hz", 1000)),
-                                           channels=int(body.get("channels", 4)))
+                                           channels=int(body.get("channels", 4)), names=body.get("names"))
                 self._send_json(200, {"ok": True, **st})
                 return
 

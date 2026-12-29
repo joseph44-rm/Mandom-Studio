@@ -205,12 +205,49 @@ async function main() {
     assert.equal(await p.inputValue("#val-kp"), "2.137");
     await p.click("#btn-load-buggy");
     assert.equal(await p.inputValue("#val-kp"), "2");
+    // 浏览器侧模拟串口状态，不打开测试机上的任何设备。
+    let capture = {ok:true, mode:"mxpt", running:false, pyserial_available:true, latest_seq_id:0};
+    await p.route("**/api/capture/ports", r => r.fulfill({json:{
+      ok:true, pyserial_available:true, ports:[{device:"mock",description:"loop"}]}}));
+    await p.route("**/api/capture/status", r => r.fulfill({json:capture}));
+    await p.route("**/api/capture/start", r => {
+      const req = r.request().postDataJSON();
+      capture = {...capture, ...req, status:"receiving", running:true,
+        latest_values:[1.5,2,3,4], channel_names:req.names, received_packets:400,
+        rejected_frames:0, bytes_rx:8000, last_valid_age_ms:50};
+      return r.fulfill({json:capture});
+    });
+    await p.route("**/api/capture/stop", r => {
+      capture = {...capture, running:false, status:"completed"};
+      return r.fulfill({json:capture});
+    });
     await p.click('.rail-btn[data-page="capture"]');
     for (const mode of ["firewater", "justfloat", "mxpt"]) {
       await p.selectOption("#cap-mode", mode);
       assert.equal(await p.locator("#cap-hz").isVisible(), mode !== "mxpt");
       assert.equal(await p.locator("#cap-auto-save").isVisible(), mode === "mxpt");
     }
+    await p.selectOption("#cap-mode", "justfloat");
+    await p.click("#cap-pid");
+    await p.fill("#cap-baud", "115200");
+    assert.match(await p.innerText("#cap-budget"), /超出波特率/);
+    await p.fill("#cap-baud", "1000000");
+    await p.fill("#cap-hz", "200");
+    await p.click("#btn-cap-start");
+    await p.waitForSelector("#cap-values strong");
+    assert.equal(capture.baudrate, 1000000);
+    assert.deepEqual(capture.names, ["target","measure","gyro","out"]);
+    assert.match(await p.innerText("#cap-values"), /target.*1\.5/s);
+    assert(await p.isDisabled("#cap-names"));
+    capture.last_valid_age_ms = 3500;
+    await p.waitForFunction(() => document.querySelector("#cap-live-hint").textContent.includes("停更"));
+    await p.click("#btn-cap-stop");
+    await p.waitForSelector("#cap-mode:enabled");
+    await p.reload();
+    await p.click("#btn-go-capture");
+    assert.equal(await p.inputValue("#cap-mode"), "justfloat");
+    assert.equal(await p.inputValue("#cap-hz"), "200");
+    assert.equal(await p.inputValue("#cap-names"), "target,measure,gyro,out");
     assert.deepEqual(errors, []);
     console.log("PASS workbench");
   } finally {

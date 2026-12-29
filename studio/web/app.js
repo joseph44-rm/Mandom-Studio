@@ -1254,7 +1254,14 @@
     // 收黑匣子视图控制
     $("btn-cap-refresh").addEventListener("click", refreshCapturePorts);
     $("btn-cap-refresh-files").addEventListener("click", pollCaptureStatus);
-    $("cap-mode").onchange = () => { syncCaptureMode(); pollCaptureStatus(); };
+    restoreCaptureSettings();
+    $("cap-mode").onchange = () => { $("cap-start-error").classList.add("hidden"); syncCaptureMode(); pollCaptureStatus(); };
+    for (const id of ["cap-hz","cap-channels","cap-baud"]) $(id).oninput = captureBudget;
+    $("cap-pid").onclick = () => {
+      $("cap-channels").value = 4;
+      $("cap-names").value = "target,measure,gyro,out";
+      captureBudget();
+    };
     $("btn-cap-start").addEventListener("click", startCapture);
     $("btn-cap-stop").addEventListener("click", stopCapture);
     $("btn-cap-save-pending").addEventListener("click", savePendingCapture);
@@ -2619,9 +2626,66 @@
     }
   }
 
+  const captureFields = ["cap-mode","cap-hz","cap-channels","cap-baud","cap-names"];
+  const captureKey = "mandom.capture.settings.v1";
+  function restoreCaptureSettings() {
+    try {
+      const saved = JSON.parse(localStorage.getItem(captureKey));
+      for (const id of captureFields) {
+        const el = $(id), value = saved?.[id], old = el.value;
+        if (typeof value !== "string") continue;
+        el.value = value;
+        if (el.validity.valid === false || (id === "cap-mode" && !el.value)) el.value = old;
+      }
+    } catch { /* 浏览器可能禁止本地存储 */ }
+    syncCaptureMode();
+  }
+
+  function captureBudget() {
+    const box = $("cap-budget");
+    const binary = $("cap-mode").value === "justfloat";
+    const n = Number($("cap-channels").value), hz = Number($("cap-hz").value);
+    const baud = Number($("cap-baud").value);
+    const bits = (n + 1) * 4 * 10 * hz;
+    box.textContent = binary && n > 0 && hz > 0 && baud > 0
+      ? "按 UART 8N1 需 " + bits + " bit/s，约占 " + (100 * bits / baud).toFixed(1) + "%。" +
+        (bits > baud ? "已超出波特率，请降低频率或提高两端波特率。" : "") + "USB CDC 可忽略此估算。"
+      : "";
+    box.classList.toggle("over", binary && bits > baud);
+  }
+
+  function renderVofaPreview(data) {
+    const hint = $("cap-live-hint");
+    const values = $("cap-values");
+    values.replaceChildren();
+    const latest = data?.latest_values;
+    const stale = data?.running && data.last_valid_age_ms > Math.max(2000, 3000 / data.hz);
+    const bad = data?.rejected_frames > 0;
+    hint.classList.toggle("over", !!stale || bad);
+    if (!latest) {
+      hint.textContent = data?.bytes_rx ? "有字节但尚未解出完整帧，请检查协议、波特率、帧尾和通道数。" :
+        data?.running ? "串口已打开，等待数据。请确认发送端正在发数。" : "录制时这里会显示最新一帧，便于核对通道顺序。";
+      return;
+    }
+    hint.textContent = (stale ? "数据已停更，显示最后有效帧" : data.running ? "最新有效帧" : "录制结束 · 最后一帧") +
+      " · 按设定频率折算 " + (data.received_packets / data.hz).toFixed(2) + " 秒" +
+      (bad ? " · 存在弃帧，请核对协议和列数" : "");
+    latest.forEach((v, i) => {
+      const tile = document.createElement("div"), label = document.createElement("span"), value = document.createElement("strong");
+      tile.className = "cap-stat";
+      label.className = "k";
+      label.title = label.textContent = data.channel_names[i];
+      value.textContent = +v.toPrecision(6);
+      tile.append(label, value);
+      values.append(tile);
+    });
+  }
+
   function syncCaptureMode() {
+    captureBudget();
     const stream = $("cap-mode").value !== "mxpt";
     $("cap-vofa").classList.toggle("hidden", !stream);
+    $("cap-preview").classList.toggle("hidden", !stream);
     $("cap-auto-save").closest("label").classList.toggle("hidden", stream);
     $("btn-cap-start").textContent = stream ? "开始录制" : "开始监听收包";
     $("btn-cap-stop").textContent = stream ? "停止并保存" : "停止监听";
@@ -2630,8 +2694,10 @@
     document.querySelectorAll("#page-capture .cap-stat .k").forEach((el, i) => { el.textContent = labels[i]; });
   }
 
+  let captureEpoch = 0, captureBusy = false;
   async function startCapture() {
-    const errBox = $("cap-error");
+    if (captureBusy || state.captureRunning || !$("cap-baud").reportValidity()) return;
+    const errBox = $("cap-start-error");
     errBox.classList.add("hidden");
     const mode = $("cap-mode").value;
     if (mode !== "mxpt" && (!$("cap-hz").reportValidity() || !$("cap-channels").reportValidity())) return;
@@ -2641,6 +2707,11 @@
       errBox.classList.remove("hidden");
       return;
     }
+    const names = $("cap-names").value.trim();
+    const settings = Object.fromEntries(captureFields.map(id => [id, $(id).value]));
+    captureBusy = true;
+    captureEpoch++;
+    $("btn-cap-start").disabled = true;
     try {
       const res = await fetch("/api/capture/start", {
         method: "POST",
@@ -2650,7 +2721,8 @@
           baudrate: parseInt($("cap-baud").value, 10) || 921600,
           mode,
           ...(mode === "mxpt" ? {auto_save: $("cap-auto-save").checked} :
-            {hz: Number($("cap-hz").value), channels: Number($("cap-channels").value)}),
+            {hz: Number($("cap-hz").value), channels: Number($("cap-channels").value),
+             names: names ? names.split(/[,，]/).map(s => s.trim()) : null}),
         }),
       });
       const data = await res.json();
@@ -2659,15 +2731,23 @@
         errBox.classList.remove("hidden");
         return;
       }
+      try { localStorage.setItem(captureKey, JSON.stringify(settings)); } catch { /* 隐私模式 */ }
       renderCaptureStatus(data);
       ensureCapturePolling();
     } catch (e) {
       errBox.textContent = "启动监听请求失败：" + e.message;
       errBox.classList.remove("hidden");
+    } finally {
+      captureBusy = false;
+      if (!state.captureRunning) $("btn-cap-start").disabled = false;
     }
   }
 
   async function stopCapture() {
+    if (captureBusy) return;
+    captureBusy = true;
+    captureEpoch++;
+    $("btn-cap-stop").disabled = true;
     try {
       const res = await fetch("/api/capture/stop", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
       const data = await res.json();
@@ -2677,6 +2757,9 @@
       const errBox = $("cap-error");
       errBox.textContent = "停止监听失败：" + e.message;
       errBox.classList.remove("hidden");
+    } finally {
+      captureBusy = false;
+      $("btn-cap-stop").disabled = !state.captureRunning;
     }
   }
 
@@ -2704,7 +2787,6 @@
 
   async function openCapturedFile(filename) {
     const version = ++datasetVersion;
-    invalidateAnalysis();
     try {
       const res = await fetch("/api/capture/open", {
         method: "POST",
@@ -2718,21 +2800,28 @@
         return;
       }
       applyLoadedDataset(data);
+      if (data.meta.is_csv) $("scene-bug").textContent = "VOFA+ 录制 · 时间按有效帧和填写的频率生成，不能据此判断漏拍。";
       switchPage("studio");
     } catch (e) {
       alert("打开黑匣子失败：" + e.message);
     }
   }
 
+  let pollingCapture = false;
   async function pollCaptureStatus() {
+    if (captureBusy || pollingCapture) return;
+    pollingCapture = true;
+    const epoch = captureEpoch;
     try {
       const res = await fetch("/api/capture/status");
       const data = await res.json();
-      if (data.ok) {
+      if (epoch === captureEpoch && data.ok) {
         renderCaptureStatus(data);
       }
     } catch (e) {
-      // 忽略瞬时轮询网络异常
+      $("cap-port-hint").textContent = "接收状态更新失败，请检查工作台服务是否运行。";
+    } finally {
+      pollingCapture = false;
     }
   }
 
@@ -2742,8 +2831,14 @@
       $("cap-mode").value = data.mode || "mxpt";
       if (data.hz) $("cap-hz").value = data.hz;
       if (data.channels) $("cap-channels").value = data.channels;
+      if (data.baudrate) $("cap-baud").value = data.baudrate;
+      if (data.port) $("cap-port").value = data.port;
+      if (data.channel_names && state.captureRunning) {
+        const defaults = data.channel_names.every((name,i) => name === "CH" + (i+1));
+        $("cap-names").value = defaults ? "" : data.channel_names.join(",");
+      }
     }
-    for (const id of ["cap-mode", "cap-hz", "cap-channels", "cap-baud", "cap-port", "cap-auto-save"]) {
+    for (const id of [...captureFields, "cap-pid", "cap-port", "cap-auto-save"]) {
       $(id).disabled = state.captureRunning || (id === "cap-mode" && data.has_unsaved_buffer);
     }
     syncCaptureMode();
@@ -2781,6 +2876,7 @@
     $("cap-nacks").textContent = String(data.nack_count || 0) + " · 失步恢复 " + (data.resyncs || 0);
 
     if (stream) {
+      renderVofaPreview(same ? data : null);
       $("cap-progress-text").textContent = same ? (data.received_packets || 0) + " 帧" : "等待录制";
       $("cap-session").textContent = same && data.hz ? data.hz + " Hz" : "--";
       $("cap-pkts").textContent = String(same ? data.received_packets : 0);
@@ -2851,7 +2947,7 @@
       state.captureLastSeqId = seqId;
     } else if (seqId > state.captureLastSeqId) {
       state.captureLastSeqId = seqId;
-      if (data.latest_file && $("cap-auto-open").checked) {
+      if (state.page === "capture" && !data.last_error && data.latest_file && $("cap-auto-open").checked) {
         openCapturedFile(data.latest_file);
       }
     }

@@ -1749,3 +1749,8 @@ html, body {
 .verdict-card summary { cursor: pointer; margin: 3px 0; }
 #sweep-window { color: var(--text-dim); font-size: 12px; }
 #sweep-move { flex-shrink: 0; }
+
+#cap-values { display: grid; gap: 5px; grid-template-columns: repeat(auto-fit,minmax(108px,1fr)); max-height: 165px; overflow: auto; margin-top: 5px; }
+#cap-values .cap-stat .k { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#cap-budget:empty { display: none; }
+#cap-budget.over, #cap-live-hint.over { color: var(--gold); }

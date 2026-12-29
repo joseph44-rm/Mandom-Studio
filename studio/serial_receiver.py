@@ -279,9 +279,9 @@ class SerialCaptureManager:
             return False, str(exc)
 
     def start(self, port: str, baudrate: int = 921600, auto_save: bool = True,
-              *, mode="mxpt", hz=1000, channels=4) -> Dict[str, Any]:
+              *, mode="mxpt", hz=1000, channels=4, names=None) -> Dict[str, Any]:
         with self._control:
-            stream = None if mode == "mxpt" else VofaRecorder(mode, hz, channels)
+            stream = None if mode == "mxpt" else VofaRecorder(mode, hz, channels, names)
             return self._start(port, baudrate, auto_save, stream)
 
     def _start(self, port, baudrate, auto_save, stream):
@@ -307,7 +307,9 @@ class SerialCaptureManager:
                 status="error",
                 port=port,
                 baudrate=baud,
-                last_error=f"打开串口失败: {exc}",
+                mode=stream.mode if stream else "mxpt",
+                received_packets=0, bytes_rx=0, rejected_frames=0, latest_values=None,
+                last_error=f"打开串口失败，请关闭占用端口的其他软件并检查连接。{exc}",
             )
             self._log(f"打开串口 {port} @ {baud} 失败：{exc}")
             raise
@@ -322,6 +324,9 @@ class SerialCaptureManager:
                 "hz": stream.hz if stream else None,
                 "channels": stream.channels if stream else None,
                 "rejected_frames": 0,
+                "channel_names": stream.names if stream else None,
+                "latest_values": None,
+                "last_valid_at": None,
                 "resyncs": 0,
                 "status": "listening",
                 "port": port,
@@ -395,6 +400,7 @@ class SerialCaptureManager:
 
     def _vofa_loop(self, ser, stream):
         error = ""
+        last_valid_at = None
         try:
             while not self._stop_evt.is_set() and not stream.full:
                 try:
@@ -407,9 +413,14 @@ class SerialCaptureManager:
                 if not chunk:
                     self._stop_evt.wait(0.005)
                     continue
+                before = stream.frames
                 stream.feed(chunk)
+                if stream.frames > before:
+                    last_valid_at = time.monotonic()
                 self._update(status="receiving", received_packets=stream.frames,
-                             bytes_rx=stream.bytes_rx, rejected_frames=stream.rejected)
+                             bytes_rx=stream.bytes_rx, rejected_frames=stream.rejected,
+                             latest_values=stream.latest,
+                             last_valid_at=last_valid_at)
         except Exception as exc:
             error = f"录制中断，已停止读取：{exc}"
         finally:
@@ -759,6 +770,8 @@ class SerialCaptureManager:
             snap["logs"] = list(self._logs)
             snap["events"] = list(self._events)
             snap["saved_session_ids"] = list(self._saved_sessions.keys())
+        last = snap.pop("last_valid_at", None)
+        snap["last_valid_age_ms"] = round((time.monotonic() - last) * 1000) if last is not None else None
         snap["pyserial_available"] = HAS_PYSERIAL
         snap["captures_dir"] = str(self.captures_dir)
         snap["files"] = list_capture_files(self.captures_dir)

@@ -41,6 +41,30 @@ class RecordingTests(unittest.TestCase):
                     self.assertTrue(log["meta"]["is_csv"])
                     self.assertFalse(log["meta"]["binding_verified"])
 
+    def test_named_preview(self):
+        with tempfile.TemporaryDirectory() as folder:
+            port = _ScriptedSerial([b"1,2,3,4\n5,6,7,8\nbad\n"])
+            manager = SerialCaptureManager(Path(folder), serial_factory=lambda *_: port)
+            names = ["目标", "反馈(rpm)", "gyro", "out"]
+            with patch.object(server, "CAPTURE_MANAGER", manager):
+                status, data = _post_json("/api/capture/start", dict(port="loop", mode="firewater",
+                                                                      names=names, hz=200, channels=4))
+                self.assertEqual(status, 200, data)
+                self.assertTrue(_wait_until(lambda: manager.get_status()["received_packets"] == 2))
+                live = manager.get_status()
+                self.assertEqual(live["latest_values"], (5, 6, 7, 8))
+                self.assertGreaterEqual(live["last_valid_age_ms"], 0)
+                info = manager.stop()
+                self.assertEqual(info["rejected_frames"], 1)
+                status, log = _post_json("/api/capture/open", dict(filename=info["files"][0]["filename"]))
+                self.assertEqual(status, 200)
+                self.assertEqual([x["role"] for x in log["header"]["channels"]], [1,2,3,4])
+                self.assertEqual(log["header"]["channels"][1]["unit"], "rpm")
+                self.assertEqual(port.tx_bytes, b"")
+        for names in [["X"], ["x","x"], ["t_us","a"], ["x","=1"], ["x","a,b"]]:
+            with self.assertRaises(ValueError):
+                VofaRecorder("firewater", 1000, 2, names)
+
     def test_disconnect_saves_complete_frames(self):
         class Disconnect(_ScriptedSerial):
             def read(self, size):

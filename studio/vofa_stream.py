@@ -1,5 +1,6 @@
 """VOFA+ 数值流。按声明的列数定帧，不发送控制命令，不解析图像。"""
 import math
+import re
 import struct
 
 
@@ -7,7 +8,7 @@ class VofaRecorder:
     MAX_FRAMES = 100_000
     MAX_BYTES = 16 * 1024 * 1024
 
-    def __init__(self, mode, hz, channels):
+    def __init__(self, mode, hz, channels, names=None):
         if mode not in ("firewater", "justfloat"):
             raise ValueError("不支持的串口协议")
         if not 1 <= hz <= 1_000_000 or not 1 <= channels <= 32:
@@ -20,8 +21,17 @@ class VofaRecorder:
         self.buf = bytearray()
         self.skipping = False
         self.frames = self.rejected = self.bytes_rx = 0
-        header = "t_us," + ",".join(f"CH{i+1}" for i in range(channels)) + "\n"
-        self.csv = bytearray(header.encode("ascii"))
+        if names is None:
+            names = [f"CH{i+1}" for i in range(channels)]
+        if not isinstance(names, list) or len(names) != channels or not all(
+                isinstance(x, str) and re.fullmatch(r"[\w\u4e00-\u9fff][\w .()/°%µ\[\]·-]{0,63}", x)
+                for x in names):
+            raise ValueError("通道名须与通道数一致，每项 1～64 字，以文字、数字或下划线开头，可带单位如 反馈(rpm)")
+        if len({s.casefold() for s in ["t_us", *names]}) != channels + 1:
+            raise ValueError("请使用不同的通道名，t_us 保留给时间列")
+        self.names = names
+        self.latest = None
+        self.csv = bytearray(("t_us," + ",".join(names) + "\n").encode("utf-8"))
 
     @property
     def full(self):
@@ -77,6 +87,7 @@ class VofaRecorder:
             precision = ".9g" if self.binary else ".17g"
             fields = ",".join(format(v, precision) for v in values)
             self.csv.extend(f"{us},{fields}\n".encode("ascii"))
+            self.latest = tuple(values)
             self.frames += 1
 
     def finish(self):
