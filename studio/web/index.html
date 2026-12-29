@@ -377,7 +377,7 @@
         <div class="subpage-scroll">
           <h2>收黑匣子（USB CDC / 串口可靠接收）</h2>
           <p class="subpage-desc">
-            插上机器人 USB / 串口数据线即可一键监听 <code>MXPT</code> 可靠分包协议：自动拆包粘包、CRC16 校验、缺包重传、整包通过后回传 <code>ACK(0xFFFF)</code> 并落盘为 <code>.mandom</code>。
+            MXPT 先校验落盘再发送完成确认。VOFA+ 只读数值流，停止后保存 CSV，可直接打开调试。
           </p>
 
           <div id="cap-pyserial-warn" class="verdict-card warn hidden" style="margin-bottom:12px;">
@@ -391,6 +391,21 @@
               <div class="cap-card-head">
                 <h3>串口 / USB 连接</h3>
                 <span id="cap-state-pill" class="status-pill muted">空闲</span>
+              </div>
+              <label class="form-field">
+                <span>接收协议</span>
+                <select id="cap-mode" class="ctrl-input">
+                  <option value="mxpt">MXPT · 可靠分包</option>
+                  <option value="firewater">VOFA+ FireWater · 文本</option>
+                  <option value="justfloat">VOFA+ JustFloat · 小端浮点</option>
+                </select>
+              </label>
+              <div id="cap-vofa" class="hidden">
+                <div class="work-grid">
+                  <label>记录频率 Hz<input class="ctrl-input" id="cap-hz" type="number" required min="1" max="1000000" value="1000"></label>
+                  <label>每帧通道数<input class="ctrl-input" id="cap-channels" type="number" required min="1" max="32" value="4"></label>
+                </div>
+                <p class="muted-text">仅接收数值，按有效帧和设定频率生成时间，无法确认漏拍。至少 2 帧，达 10 万帧或约 16 MiB 自动保存。停止前请勿关闭服务。</p>
               </div>
 
               <label class="form-field">
@@ -419,7 +434,7 @@
               </label>
               <label class="cap-check">
                 <input type="checkbox" id="cap-auto-open" checked />
-                <span>落盘确认完成后自动跳转到【调试台】打开</span>
+                <span>文件保存后自动跳转到【调试台】打开</span>
               </label>
 
               <div class="cap-btn-row">
@@ -434,7 +449,7 @@
 
             <div class="panel proto-card">
               <div class="cap-card-head">
-                <h3>实时收包进度</h3>
+                <h3>接收状态</h3>
                 <span id="cap-progress-text" class="cap-pct">0.0%</span>
               </div>
 
@@ -457,7 +472,7 @@
 
           <div class="panel proto-card" style="margin-top:12px;">
             <div class="cap-card-head">
-              <h3>已落盘的黑匣子文件（<span id="cap-file-count">0</span>）</h3>
+              <h3>已保存的日志（<span id="cap-file-count">0</span>）</h3>
               <button type="button" id="btn-cap-refresh-files" class="btn btn-xs btn-secondary">刷新列表</button>
             </div>
             <div id="cap-files-wrap" class="cap-files-wrap">

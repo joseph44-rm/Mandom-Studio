@@ -98,6 +98,12 @@ async function main() {
     await p.waitForFunction(() => document.querySelector("#log-settings").textContent.includes("500 Hz"));
     await p.click('#layout-toggle [data-layout="full"]');
     assert(await p.locator(".panel-3d").isVisible());
+    await p.click('.rail-btn[data-page="capture"]');
+    for (const mode of ["firewater", "justfloat", "mxpt"]) {
+      await p.selectOption("#cap-mode", mode);
+      assert.equal(await p.locator("#cap-hz").isVisible(), mode !== "mxpt");
+      assert.equal(await p.locator("#cap-auto-save").isVisible(), mode === "mxpt");
+    }
     assert.deepEqual(errors, []);
     console.log("PASS workbench");
   } finally {

@@ -929,7 +929,9 @@ class MandomHandler(BaseHTTPRequestHandler):
                 port = str(body.get("port", "")).strip()
                 baud = int(body.get("baudrate", 921600))
                 auto_save = bool(body.get("auto_save", True))
-                st = CAPTURE_MANAGER.start(port=port, baudrate=baud, auto_save=auto_save)
+                st = CAPTURE_MANAGER.start(port=port, baudrate=baud, auto_save=auto_save,
+                                           mode=body.get("mode", "mxpt"), hz=int(body.get("hz", 1000)),
+                                           channels=int(body.get("channels", 4)))
                 self._send_json(200, {"ok": True, **st})
                 return
 
@@ -950,11 +952,14 @@ class MandomHandler(BaseHTTPRequestHandler):
                     return
                 cap_root = CAPTURE_MANAGER.captures_dir.resolve()
                 target = (cap_root / filename).resolve()
-                if not str(target).startswith(str(cap_root)) or not target.exists() or not target.is_file():
+                csv = filename.startswith("vofa_") and filename.endswith(".csv")
+                if (target.parent != cap_root or not target.is_file() or
+                        not (csv or filename.endswith(".mandom"))):
                     self._send_json(404, {"ok": False, "error": f"文件不存在: {filename}"})
                     return
                 raw = target.read_bytes()
-                self._send_json(200, _build_upload_payload(filename, raw))
+                opts = dict(header=True, time=0, unit="us") if csv else None
+                self._send_json(200, _build_upload_payload(filename, raw, csv_options=opts))
                 return
 
             if path in ("/api/simulate", "/api/verify_replay", "/api/sweep"):

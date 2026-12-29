@@ -34,6 +34,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Deque, Dict, List, Optional
 
+from vofa_stream import VofaRecorder
 from blackbox_codec import crc16_ccitt
 from reliable_rx import (
     MSG_ABORT,
@@ -86,11 +87,11 @@ def list_serial_ports() -> Dict[str, Any]:
 
 
 def list_capture_files(captures_dir: Path = CAPTURES_DIR) -> List[Dict[str, Any]]:
-    """列出已落盘保存的完整 .mandom 文件（按修改时间倒序；自动忽略 .part 临时文件）。"""
+    """列出已落盘的 .mandom 和 VOFA 数值文件（按修改时间倒序；自动忽略 .part 临时文件）。"""
     if not captures_dir.exists():
         return []
     items: List[Dict[str, Any]] = []
-    for fp in captures_dir.glob("*.mandom"):
+    for fp in [*captures_dir.glob("*.mandom"), *captures_dir.glob("vofa_*.csv")]:
         if not fp.is_file() or fp.name.startswith("."):
             continue
         st = fp.stat()
@@ -133,6 +134,8 @@ class SerialCaptureManager:
         self._serial_factory = serial_factory
         self._max_saved_sessions = max(1, int(max_saved_sessions))
         self._lock = threading.Lock()
+        self._control = threading.RLock()
+        self._pending_csv = None
         self._stop_evt = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._ser: Any = None
@@ -143,6 +146,7 @@ class SerialCaptureManager:
         self._pending_session_id: Optional[int] = None
         self._state: Dict[str, Any] = {
             "running": False,
+            "mode": "mxpt",
             "connected": False,
             "status": "idle",  # idle | listening | receiving | completed | pending_save | error
             "port": "",
@@ -190,13 +194,16 @@ class SerialCaptureManager:
         3. os.replace() 原子改名为 *.mandom 并校验文件长度；
         4. 任何步骤失败时清理临时文件并向上抛出异常（绝不留下半成品）。
         """
-        self.captures_dir.mkdir(parents=True, exist_ok=True)
         ts = datetime.now().strftime("%Y%m%d_%H%M%S")
         base = f"mandom_{ts}_s{session_id}"
-        target = self.captures_dir / f"{base}.mandom"
+        return self._persist(data, base, ".mandom")
+
+    def _persist(self, data, base, suffix):
+        self.captures_dir.mkdir(parents=True, exist_ok=True)
+        target = self.captures_dir / f"{base}{suffix}"
         idx = 1
         while target.exists():
-            target = self.captures_dir / f"{base}_{idx}.mandom"
+            target = self.captures_dir / f"{base}_{idx}{suffix}"
             idx += 1
 
         tmp_path = self.captures_dir / f".tmp_{target.stem}_{os.getpid()}_{uuid.uuid4().hex[:8]}.part"
@@ -220,6 +227,15 @@ class SerialCaptureManager:
             raise
 
     def save_pending(self) -> Dict[str, Any]:
+        with self._control:
+            if self._pending_csv is not None:
+                if self._thread and self._thread.is_alive():
+                    raise ValueError("请等待录制结束")
+                self._save_csv(*self._pending_csv)
+                return self.get_status()
+            return self._save_pending_mxpt()
+
+    def _save_pending_mxpt(self) -> Dict[str, Any]:
         """将未自动保存（或此前因磁盘满暂存内存中）的已校验黑匣子手动落盘保存。"""
         with self._lock:
             data = self._pending_bytes
@@ -262,7 +278,13 @@ class SerialCaptureManager:
         except Exception as exc:
             return False, str(exc)
 
-    def start(self, port: str, baudrate: int = 921600, auto_save: bool = True) -> Dict[str, Any]:
+    def start(self, port: str, baudrate: int = 921600, auto_save: bool = True,
+              *, mode="mxpt", hz=1000, channels=4) -> Dict[str, Any]:
+        with self._control:
+            stream = None if mode == "mxpt" else VofaRecorder(mode, hz, channels)
+            return self._start(port, baudrate, auto_save, stream)
+
+    def _start(self, port, baudrate, auto_save, stream):
         port = str(port or "").strip()
         if not port:
             raise ValueError("请先选择要监听的 COM / 串口设备")
@@ -272,6 +294,8 @@ class SerialCaptureManager:
             raise RuntimeError("未安装 pyserial，请先执行：pip install pyserial")
 
         self.stop()
+        if self._pending_csv or (stream and self._pending_bytes):
+            raise ValueError("请先保存上一次接收的暂存数据")
 
         factory = self._serial_factory or (lambda p, b: serial.Serial(p, b, timeout=0.1, write_timeout=0.5))
         try:
@@ -294,10 +318,15 @@ class SerialCaptureManager:
             self._state.update({
                 "running": True,
                 "connected": True,
+                "mode": stream.mode if stream else "mxpt",
+                "hz": stream.hz if stream else None,
+                "channels": stream.channels if stream else None,
+                "rejected_frames": 0,
+                "resyncs": 0,
                 "status": "listening",
                 "port": port,
                 "baudrate": baud,
-                "auto_save": bool(auto_save),
+                "auto_save": bool(auto_save) or stream is not None,
                 "session_id": None,
                 "received_packets": 0,
                 "total_packets": 0,
@@ -306,6 +335,12 @@ class SerialCaptureManager:
                 "nack_count": 0,
                 "last_error": "",
             })
+        if stream:
+            self._log(f"已打开 {port} · {stream.mode} · {stream.channels} 通道 · {stream.hz} Hz，停止后保存 CSV")
+            t = threading.Thread(target=self._vofa_loop, args=(ser, stream), daemon=True)
+            self._thread = t
+            t.start()
+            return self.get_status()
         if auto_save:
             self._log(f"已打开 {port} @ {baud}（自动原子落盘已开启），等待车端发送 MXPT 黑匣子分包...")
         else:
@@ -319,6 +354,10 @@ class SerialCaptureManager:
         return self.get_status()
 
     def stop(self) -> Dict[str, Any]:
+        with self._control:
+            return self._stop()
+
+    def _stop(self):
         self._stop_evt.set()
         with self._lock:
             ser = self._ser
@@ -329,9 +368,11 @@ class SerialCaptureManager:
             except Exception:
                 pass
         t = self._thread
-        self._thread = None
         if t is not None and t.is_alive() and t is not threading.current_thread():
-            t.join(timeout=1.5)
+            t.join(timeout=3)
+            if t.is_alive():
+                raise RuntimeError("上一次接收仍在结束或保存，请稍后再试")
+        self._thread = None
         with self._lock:
             was_running = self._state["running"]
             self._state["running"] = False
@@ -341,6 +382,65 @@ class SerialCaptureManager:
         if was_running:
             self._log("已停止监听串口")
         return self.get_status()
+
+    def _save_csv(self, data, base):
+        fp = self._persist(data, base, ".csv")
+        with self._lock:
+            self._pending_csv = None
+            self._state.update(status="completed", latest_file=fp.name, last_error="",
+                               has_unsaved_buffer=False)
+            self._state["persisted_count"] += 1
+            self._state["latest_seq_id"] += 1
+        self._log(f"已保存 {fp.name}，时间由设定频率生成，无法验证丢帧")
+
+    def _vofa_loop(self, ser, stream):
+        error = ""
+        try:
+            while not self._stop_evt.is_set() and not stream.full:
+                try:
+                    size = min(4096, max(1, getattr(ser, "in_waiting", 0) or 1))
+                    chunk = ser.read(size)
+                except Exception:
+                    if self._stop_evt.is_set():
+                        break
+                    raise
+                if not chunk:
+                    self._stop_evt.wait(0.005)
+                    continue
+                stream.feed(chunk)
+                self._update(status="receiving", received_packets=stream.frames,
+                             bytes_rx=stream.bytes_rx, rejected_frames=stream.rejected)
+        except Exception as exc:
+            error = f"录制中断，已停止读取：{exc}"
+        finally:
+            try:
+                ser.close()
+            except Exception:
+                pass
+        data = stream.finish()
+        self._update(connected=False, received_packets=stream.frames,
+                     bytes_rx=stream.bytes_rx, rejected_frames=stream.rejected)
+        if stream.full:
+            self._log("已达单次录制上限，自动结束")
+        if stream.frames >= 2:
+            base = f"vofa_{stream.mode}_{datetime.now():%Y%m%d_%H%M%S}_{stream.hz}Hz"
+            try:
+                self._save_csv(data, base)
+            except Exception as exc:
+                self._pending_csv = (data, base)
+                self._update(has_unsaved_buffer=True, status="pending_save",
+                             last_error=f"CSV 保存失败，已暂存内存，请重试：{exc}")
+            if error:
+                self._log(error)
+                if not self._pending_csv:
+                    self._update(last_error=error + "，已保存中断前的有效数据")
+        else:
+            self._update(status="error", last_error=error or "不足 2 帧，未保存。请检查波特率、协议和通道数")
+        self._log(f"有效 {stream.frames} 帧，丢弃 {stream.rejected} 帧")
+        with self._lock:
+            if self._ser is ser:
+                self._ser = None
+            self._state["running"] = False
 
     def _inspect_valid_data_header(self, pkt: bytes) -> Optional[tuple[int, int, int, int, int, Optional[int], bytes]]:
         """预检合法的 MSG_DATA 分包头（用于管理器层比对有界已保存会话表）。"""

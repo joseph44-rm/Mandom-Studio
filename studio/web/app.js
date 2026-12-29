@@ -1105,6 +1105,7 @@
     // 收黑匣子视图控制
     $("btn-cap-refresh").addEventListener("click", refreshCapturePorts);
     $("btn-cap-refresh-files").addEventListener("click", pollCaptureStatus);
+    $("cap-mode").onchange = syncCaptureMode;
     $("btn-cap-start").addEventListener("click", startCapture);
     $("btn-cap-stop").addEventListener("click", stopCapture);
     $("btn-cap-save-pending").addEventListener("click", savePendingCapture);
@@ -2383,9 +2384,22 @@
     }
   }
 
+  function syncCaptureMode() {
+    const stream = $("cap-mode").value !== "mxpt";
+    $("cap-vofa").classList.toggle("hidden", !stream);
+    $("cap-auto-save").closest("label").classList.toggle("hidden", stream);
+    $("btn-cap-start").textContent = stream ? "开始录制" : "开始监听收包";
+    $("btn-cap-stop").textContent = stream ? "停止并保存" : "停止监听";
+    $("cap-progress-fill").parentElement.classList.toggle("hidden", stream);
+    const labels = stream ? ["记录频率", "有效帧", "已收字节", "丢弃帧"] : ["会话 ID","分包进度","已收字节","校验/重传"];
+    document.querySelectorAll("#page-capture .cap-stat .k").forEach((el, i) => { el.textContent = labels[i]; });
+  }
+
   async function startCapture() {
     const errBox = $("cap-error");
     errBox.classList.add("hidden");
+    const mode = $("cap-mode").value;
+    if (mode !== "mxpt" && (!$("cap-hz").reportValidity() || !$("cap-channels").reportValidity())) return;
     const port = $("cap-port").value;
     if (!port) {
       errBox.textContent = "请先选择要监听的串口设备，或点击【刷新端口】重试。";
@@ -2399,7 +2413,9 @@
         body: JSON.stringify({
           port,
           baudrate: parseInt($("cap-baud").value, 10) || 921600,
-          auto_save: $("cap-auto-save").checked,
+          mode,
+          ...(mode === "mxpt" ? {auto_save: $("cap-auto-save").checked} :
+            {hz: Number($("cap-hz").value), channels: Number($("cap-channels").value)}),
         }),
       });
       const data = await res.json();
@@ -2420,9 +2436,8 @@
     try {
       const res = await fetch("/api/capture/stop", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
       const data = await res.json();
-      if (data.ok) {
-        renderCaptureStatus(data);
-      }
+      if (!data.ok) throw Error(data.error);
+      renderCaptureStatus(data);
     } catch (e) {
       const errBox = $("cap-error");
       errBox.textContent = "停止监听失败：" + e.message;
@@ -2488,6 +2503,17 @@
 
   function renderCaptureStatus(data) {
     state.captureRunning = Boolean(data.running);
+    if (state.captureRunning || data.has_unsaved_buffer) {
+      $("cap-mode").value = data.mode || "mxpt";
+      if (data.hz) $("cap-hz").value = data.hz;
+      if (data.channels) $("cap-channels").value = data.channels;
+    }
+    for (const id of ["cap-mode", "cap-hz", "cap-channels", "cap-baud", "cap-port", "cap-auto-save"]) {
+      $(id).disabled = state.captureRunning || (id === "cap-mode" && data.has_unsaved_buffer);
+    }
+    syncCaptureMode();
+    const stream = $("cap-mode").value !== "mxpt";
+    const same = $("cap-mode").value === (data.mode || "mxpt");
     const pill = $("cap-state-pill");
     const statusMap = {
       idle: { text: "空闲", cls: "muted" },
@@ -2497,7 +2523,13 @@
       pending_save: { text: "暂存待保存（未确认车端）", cls: "warn" },
       error: { text: "异常（车端原件已保留）", cls: "warn" },
     };
-    const meta = statusMap[data.status] || statusMap.idle;
+    if (stream) {
+      statusMap.receiving.text = "录制中";
+      statusMap.completed.text = "CSV 已保存";
+      statusMap.error.text = "录制异常";
+      statusMap.pending_save.text = "CSV 暂存待保存";
+    }
+    const meta = same && statusMap[data.status] || statusMap.idle;
     pill.textContent = meta.text;
     pill.className = "status-pill" + (meta.cls ? " " + meta.cls : "");
 
@@ -2513,10 +2545,25 @@
     $("cap-bytes").textContent = bytes >= 1024 ? `${(bytes / 1024).toFixed(1)} KB` : `${bytes} B`;
     $("cap-nacks").textContent = String(data.nack_count || 0) + " · 失步恢复 " + (data.resyncs || 0);
 
+    if (stream) {
+      $("cap-progress-text").textContent = same ? (data.received_packets || 0) + " 帧" : "等待录制";
+      $("cap-session").textContent = same && data.hz ? data.hz + " Hz" : "--";
+      $("cap-pkts").textContent = String(same ? data.received_packets : 0);
+      $("cap-nacks").textContent = String(same ? data.rejected_frames : 0);
+    }
+    if (!same) {
+      for (const id of ["cap-session","cap-pkts","cap-bytes","cap-nacks","cap-progress-text"]) $(id).textContent = "--";
+      $("cap-progress-fill").style.width = "0%";
+    }
     $("btn-cap-save-pending").classList.toggle("hidden", !data.has_unsaved_buffer);
 
     const errBox = $("cap-error");
-    if (data.last_error && (data.status === "error" || data.status === "pending_save")) {
+    if (!same) {
+      errBox.classList.add("hidden");
+    } else if (stream && data.last_error) {
+      errBox.textContent = data.last_error;
+      errBox.classList.remove("hidden");
+    } else if (data.last_error && (data.status === "error" || data.status === "pending_save")) {
       const recovery = data.has_unsaved_buffer ? "内存中仍有副本，请在退出前保存。"
         : "请核对文件列表，保留设备上的冻结记录，排除故障后重新导出。";
       errBox.textContent = data.last_error + " " + recovery;
@@ -2563,7 +2610,7 @@
       wrap.appendChild(tbl);
     }
 
-    // 检测到新收完的 .mandom 文件且勾选了“自动跳转到调试台”
+    // 检测到新保存的日志且勾选了“自动跳转到调试台”
     const seqId = Number(data.latest_seq_id || 0);
     if (state.captureLastSeqId === null) {
       state.captureLastSeqId = seqId;
