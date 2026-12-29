@@ -61,6 +61,23 @@ async function main() {
     assert.match(await p.innerText("#scope-legend"), /快速 PID 输出/);
     await p.click("#btn-qpid-clear");
     assert.doesNotMatch(await p.innerText("#scope-legend"), /快速 PID 输出/);
+    let calls = 0;
+    p.on("request", req => { if (req.url().endsWith("/api/quick_pid")) calls++; });
+    await p.check("#qpid-live");
+    await p.locator("#slide-kp").evaluate(el => {
+      for (let i = 1; i <= 30; i++) {
+        el.value = i / 20;
+        el.dispatchEvent(new Event("input"));
+      }
+    });
+    await p.waitForSelector("#btn-qpid-clear:visible");
+    assert.equal(calls, 1);
+    assert.equal(await p.inputValue("#qpid-kp"), "1.5");
+    await p.uncheck("#qpid-live");
+    await p.fill("#qpid-kp", "3");
+    assert.doesNotMatch(await p.innerText("#scope-legend"), /快速 PID 输出/);
+    await p.selectOption("#qpid-mode", "velocity");
+    assert(await p.isDisabled("#slide-ki"));
     await p.click('#layout-toggle [data-layout="full"]');
     assert(await p.locator(".panel-3d").isVisible());
     assert.deepEqual(errors, []);

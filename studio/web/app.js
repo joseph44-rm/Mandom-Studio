@@ -457,7 +457,27 @@
     invalidateAnalysis();
   }
 
-  let qpidVersion = 0;
+  let qpidVersion = 0, previewTimer;
+  const gainKeys = ["kp", "ki", "kd"];
+  function syncGainRanges() {
+    for (const key of gainKeys) {
+      const value = Number($("qpid-" + key).value);
+      const slider = $("slide-" + key);
+      const extent = Math.abs(value) * 2 || 2;
+      slider.min = -extent;
+      slider.max = extent;
+      slider.step = extent / 500;
+      slider.value = value;
+    }
+  }
+
+  function pidInputsChanged() {
+    const redraw = !!state.quickPidResult;
+    const live = $("qpid-live").checked;
+    resetQuickPidUI(live ? "等待重算…" : "设置已改变，点击计算更新曲线。");
+    if (redraw) drawScope();
+    if (live) previewTimer = setTimeout(() => runQuickPid(), 180);
+  }
 
   function setLayoutMode(mode) {
     state.layoutMode = mode === "quick" ? "quick" : "full";
@@ -478,6 +498,7 @@
   }
 
   function resetQuickPidUI(msg = "选择通道并点击「计算输出对比」，结果会直接叠画在示波器上。") {
+    clearTimeout(previewTimer);
     qpidVersion++;
     state.quickPidResult = null;
     $("btn-qpid-clear")?.classList.add("hidden");
@@ -491,6 +512,7 @@
   function syncQuickPidMode() {
     const isVel = $("qpid-mode")?.value === "velocity";
     const ki = $("qpid-ki"), maxi = $("qpid-maxi");
+    $("slide-ki").disabled = isVel;
     if (ki) ki.disabled = isVel;
     if (maxi) maxi.disabled = isVel;
     const hint = $("qpid-mode-hint");
@@ -530,13 +552,19 @@
     $("qpid-kf").value = bp ? (bp.kf ?? 0) : 0;
     $("qpid-maxout").value = bp ? (bp.max_out ?? 0) : 0;
     $("qpid-maxi").value = bp ? (bp.max_i ?? 0) : 0;
+    $("qpid-mode").value = "position";
+    $("qpid-live").checked = false;
     syncQuickPidMode();
+    syncGainRanges();
     resetQuickPidUI();
   }
 
   async function runQuickPid(action = "run") {
     if (!state.sampleId || !state.frames.length) return;
-    const reqVer = ++qpidVersion;
+    const redraw = !!state.quickPidResult;
+    resetQuickPidUI("计算中…");
+    if (redraw) drawScope();
+    const reqVer = qpidVersion;
     const reqSid = state.sampleId;
     const mapping = {
       target: $("qpid-target").value,
@@ -545,6 +573,15 @@
       cmd_out: $("qpid-cmd").value || null,
     };
     const pidMode = $("qpid-mode").value;
+    if (!mapping.target || !mapping.measure || mapping.target === mapping.measure) {
+      resetQuickPidUI("请分别选择不同的目标和反馈通道。");
+      return;
+    }
+    if (action === "run" && [...document.querySelectorAll(".qpid-params input[type=number]")]
+      .some(el => !el.disabled && (!el.value || !el.validity.valid))) {
+      resetQuickPidUI("请填写有效参数，限幅不能为负值。");
+      return;
+    }
     const body = {
       sample_id: reqSid,
       action,
@@ -577,11 +614,22 @@
         $("qpid-kd").value = e.kd;
         $("qpid-maxout").value = e.max_out;
         $("qpid-maxi").value = e.max_i;
+        $("qpid-kf").value = 0; // 估算只拟合 P、I、D，不能沿用旧前馈
+        syncGainRanges();
+        if ($("qpid-live").checked) previewTimer = setTimeout(() => runQuickPid(), 180);
         card.className = "verdict-card caution";
         card.textContent = `已填入估算初值（样本 ${e.samples} 帧）：Kp=${e.kp}, Ki=${e.ki}, Kd=${e.kd}。${e.note}`;
         return;
       }
       state.quickPidResult = data.result;
+      if (mapping.cmd_out?.startsWith("ch:")) {
+        const index = Number(mapping.cmd_out.slice(3));
+        if (!state.activeCustomCh.includes(index)) {
+          state.activeCustomCh.push(index);
+          buildCustomChannelPills(state.header.channels);
+        }
+        if (state.scopeView !== "custom") $("tab-custom-channels").click();
+      }
       $("btn-qpid-clear").classList.remove("hidden");
       card.className = "verdict-card good";
       const r = data.result;
@@ -830,7 +878,21 @@
     $("btn-verify-replay").addEventListener("click", runConsistencyCheck);
     $("btn-qpid-run").addEventListener("click", () => runQuickPid("run"));
     $("btn-qpid-est").addEventListener("click", () => runQuickPid("estimate"));
-    $("qpid-mode").addEventListener("change", syncQuickPidMode);
+    for (const key of gainKeys) {
+      const slider = $("slide-" + key), field = $("qpid-" + key);
+      slider.oninput = () => { field.value = +Number(slider.value).toPrecision(8); pidInputsChanged(); };
+      field.oninput = syncGainRanges;
+    }
+    document.querySelectorAll(".qpid-params input[type=number], .qpid-grid select").forEach(el => {
+      el.addEventListener("input", () => {
+        if (el.id === "qpid-mode") syncQuickPidMode();
+        pidInputsChanged();
+      });
+    });
+    $("qpid-live").onchange = () => {
+      if ($("qpid-live").checked) pidInputsChanged();
+      else if (!state.quickPidResult) resetQuickPidUI();
+    };
     $("btn-qpid-clear").addEventListener("click", () => {
       resetQuickPidUI("已清除快速 PID 输出曲线。");
       drawScope();

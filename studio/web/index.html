@@ -339,10 +339,11 @@
                   <label style="grid-column:span 2;"><span>历史实际输出（用于算 RMSE 与估算）</span><select id="qpid-cmd" class="ctrl-input"></select></label>
                 </div>
                 <div id="qpid-mode-hint" class="muted-text" style="margin-bottom:6px;">位置式 PID：启用 Kp / Ki / Kd / Kf 与限幅</div>
+                <label class="pid-live"><input type="checkbox" id="qpid-live"> 实时预览 <small>停止调整 180 ms 后重算</small></label>
                 <div class="qpid-params">
-                  <label><span>Kp</span><input id="qpid-kp" type="number" step="any" value="1" class="ctrl-input" /></label>
-                  <label><span>Ki</span><input id="qpid-ki" type="number" step="any" value="0" class="ctrl-input" /></label>
-                  <label><span>Kd</span><input id="qpid-kd" type="number" step="any" value="0" class="ctrl-input" /></label>
+                  <label><span>Kp</span><input type="range" id="slide-kp" aria-label="Kp 微调"><input id="qpid-kp" type="number" step="any" value="1" class="ctrl-input" /></label>
+                  <label><span>Ki</span><input type="range" id="slide-ki" aria-label="Ki 微调"><input id="qpid-ki" type="number" step="any" value="0" class="ctrl-input" /></label>
+                  <label><span>Kd</span><input type="range" id="slide-kd" aria-label="Kd 微调"><input id="qpid-kd" type="number" step="any" value="0" class="ctrl-input" /></label>
                   <label><span>Kf</span><input id="qpid-kf" type="number" step="any" value="0" class="ctrl-input" /></label>
                   <label><span>max_out</span><input id="qpid-maxout" type="number" step="any" value="0" min="0" class="ctrl-input" /></label>
                   <label><span>max_i</span><input id="qpid-maxi" type="number" step="any" value="0" min="0" class="ctrl-input" /></label>

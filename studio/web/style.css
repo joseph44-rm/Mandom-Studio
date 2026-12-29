@@ -1719,3 +1719,9 @@ html, body {
   .topbar { height: auto; min-height: 48px; padding-block: 5px; }
   .topbar-controls { flex-wrap: wrap; gap: 4px; }
 }
+
+.pid-live { display: flex; align-items: center; gap: 6px; font-size: 12px; margin: 3px 0 8px; }
+.pid-live small { color: var(--text-dim); }
+.qpid-params input[type="range"] { accent-color: var(--gold); margin: 0; min-width: 0; width: 100%; }
+.qpid-params label { min-width: 0; }
+#itab-quickpid > * { flex-shrink: 0; }
