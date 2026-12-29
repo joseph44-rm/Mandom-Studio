@@ -1467,7 +1467,7 @@
     }
   }
 
-  async function csvSettings(b64, version) {
+  async function csvSettings(b64, version, upload) {
     const info = await fetch("/api/csv/preview", {method:"POST", headers:{"Content-Type":"application/json"},
       body:JSON.stringify({content_b64:b64})}).then(r => r.json());
     if (version !== datasetVersion) return;
@@ -1475,33 +1475,92 @@
     const dialog = $("csv-dialog"), time = $("csv-time"), head = $("csv-head");
     const hz = $("csv-hz"), unit = $("csv-unit");
     $("csv-preview").textContent = [info.first, info.example].map(row => row.join("    ")).join("\n");
+    const fixed = $("csv-fixed"), estimate = $("csv-estimate"), error = $("csv-error");
+    const form = dialog.querySelector("form"), submit = form.querySelector('[value="ok"]');
+    const update = () => {
+      error.textContent = "";
+      const hasClock = time.value !== "";
+      $("csv-fixed-wrap").hidden = !hasClock;
+      const useClock = hasClock && !fixed.checked;
+      hz.disabled = $("csv-hz-wrap").hidden = useClock;
+      unit.disabled = $("csv-unit-wrap").hidden = !useClock;
+      const count = info.first.length - Number(hasClock);
+      let text = count + " 个信号通道 · ";
+      if (!useClock) {
+        text += hz.value && hz.validity.valid ? "每帧 " + +(1000 / Number(hz.value)).toPrecision(5) + " ms，按固定频率排列，无法判断漏拍。" :
+          "请填发送端实际记录频率，注意控制周期与日志发送周期可能不同。";
+      } else if (!unit.value) {
+        text += "请先选时间单位，核对估算频率。";
+      } else {
+        const rows = [...(head.checked ? [] : [info.first]), ...(info.rows || [info.example])];
+        const scale = {s:1e6,ms:1000,us:1}[unit.value];
+        const stamps = rows.filter(row => row.length).map(row => row[time.value]?.trim() ? Number(row[time.value]) : NaN);
+        const gaps = stamps.slice(1).map((v,i) => {
+          let dt = (v - stamps[i]) * scale;
+          if (scale === 1 && dt < -2147483648 && stamps[i] < 4294967296 && v >= 0) dt += 4294967296;
+          return dt;
+        }).sort((a,b) => a-b);
+        const mid = Math.floor(gaps.length / 2);
+        const dt = (gaps[mid] + gaps[Math.floor((gaps.length - 1) / 2)]) / 2;
+        text += !gaps.length || gaps.some(x => !Number.isFinite(x) || x <= 0)
+          ? "预览中时间重复、倒退或无效。请检查时间列，也可忽略时间戳并填写实际频率。"
+          : "前 " + stamps.length + " 帧估算约 " + +(1e6 / dt).toPrecision(5) + " Hz（间隔 " +
+            +(dt / 1000).toPrecision(5) + " ms）。请与发送端核对。";
+      }
+      estimate.textContent = text;
+    };
+    fixed.checked = false;
     head.checked = info.header;
     head.onchange = () => {
       const old = time.value;
       time.replaceChildren(new Option("无时间列 · 固定频率", ""));
       info.first.forEach((v,i) => time.add(new Option(head.checked ? v : "CH" + (i+1), i)));
       time.value = old;
+      update();
     };
-    time.onchange = () => {
-      hz.disabled = time.value !== "";
-      unit.disabled = !hz.disabled;
-      $("csv-hz-wrap").hidden = hz.disabled;
-      $("csv-unit-wrap").hidden = unit.disabled;
-    };
+    time.onchange = () => { fixed.checked = false; update(); };
+    hz.oninput = unit.onchange = fixed.onchange = update;
     head.onchange();
     time.value = info.time ?? "";
     unit.value = info.unit;
     hz.value = "";
     time.onchange();
-    dialog.returnValue = "";
+    submit.disabled = false;
+    let result;
+    $("csv-cancel").onclick = () => dialog.close();
+    form.onsubmit = async e => {
+      e.preventDefault();
+      if (submit.disabled) return;
+      const options = {time:time.value === "" ? null : Number(time.value), unit:unit.value,
+        hz:hz.disabled ? 0 : Number(hz.value), header:head.checked, fixed:time.value !== "" && fixed.checked};
+      submit.disabled = true;
+      error.textContent = "校验整份日志中…";
+      for (const el of [head, time, fixed, hz, unit]) el.disabled = true;
+      try {
+        const data = await upload(options);
+        if (!dialog.open || version !== datasetVersion) return;
+        if (!data.ok) throw Error(data.error);
+        result = data;
+        dialog.close();
+      } catch (err) {
+        if (version === datasetVersion && dialog.open) error.textContent = err.message;
+      } finally {
+        if (version === datasetVersion) {
+          head.disabled = time.disabled = fixed.disabled = submit.disabled = false;
+          hz.disabled = $("csv-hz-wrap").hidden;
+          unit.disabled = $("csv-unit-wrap").hidden;
+        }
+      }
+    };
+    head.disabled = time.disabled = fixed.disabled = false;
     dialog.showModal();
     await new Promise(done => dialog.addEventListener("close", done, {once:true}));
-    if (dialog.returnValue !== "ok") return;
-    return {time:time.value === "" ? null : Number(time.value), unit:unit.value, hz:Number(hz.value), header:head.checked};
+    return result;
   }
 
   async function handleUploadFile(file, demoOptions) {
     const version = ++datasetVersion;
+    if ($("csv-dialog").open) $("csv-dialog").close();
     try {
       await importFile(file, version, demoOptions);
     } catch (err) {
@@ -1520,19 +1579,14 @@
     let binary = "";
     for (let i = 0; i < bytes.length; i += 32768) binary += String.fromCharCode(...bytes.subarray(i,i+32768));
     const b64 = btoa(binary);
-    let csv_options = demoOptions;
-    if (!demoOptions && /\.(csv|tsv)$/i.test(file.name)) {
-      try { csv_options = await csvSettings(b64, version); }
-      catch (err) { alert("读取表格失败 " + err.message); return; }
-      if (!csv_options || version !== datasetVersion) return;
-    }
-    const res = await fetch("/api/upload", {
+    const upload = csv_options => fetch("/api/upload", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ filename: file.name, content_b64: b64, csv_options }),
-    });
-    const data = await res.json();
-    if (version !== datasetVersion) return;
+    }).then(r => r.json());
+    const data = !demoOptions && /\.(csv|tsv)$/i.test(file.name)
+      ? await csvSettings(b64, version, upload) : await upload(demoOptions);
+    if (!data || version !== datasetVersion) return;
     if (!data.ok) {
       alert("导入失败：" + data.error);
       return;

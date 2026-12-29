@@ -772,7 +772,7 @@
 
   <dialog id="csv-dialog" class="work-dialog">
     <form method="dialog">
-      <header><strong>导入 CSV / VOFA+ 数据</strong><button class="btn btn-secondary" value="cancel" formnovalidate>取消</button></header>
+      <header><strong>导入 CSV / VOFA+ 数据</strong><button type="button" id="csv-cancel" class="btn btn-secondary">取消</button></header>
       <p>支持逗号、制表符或分号分隔的数值表。请选择数值时间列，或按固定频率生成时间。</p>
       <pre id="csv-preview" class="code-pre" style="max-height:95px;overflow:auto"></pre>
       <label><input id="csv-head" type="checkbox"> 首行为通道名称</label>
@@ -781,7 +781,9 @@
         <label id="csv-unit-wrap">时间单位<select id="csv-unit" required class="ctrl-input"><option value="">请确认单位</option><option value="s">秒</option><option value="ms">毫秒</option><option value="us">微秒</option></select></label>
         <label id="csv-hz-wrap">记录频率 Hz<input class="ctrl-input" id="csv-hz" type="number" required min="1" max="1000000"></label>
       </div>
-      <footer><span>没有时间列时无法判断漏拍</span><button class="btn btn-run-gold" value="ok">查看波形</button></footer>
+      <label id="csv-fixed-wrap"><input type="checkbox" id="csv-fixed"> 忽略这列时间戳，改用固定 Hz（不将它作为信号导入）</label>
+      <p id="csv-estimate" aria-live="polite"></p>
+      <footer><span id="csv-error" role="alert"></span><button class="btn btn-run-gold" value="ok">查看波形</button></footer>
     </form>
   </dialog>
   <dialog id="project-dialog" class="work-dialog">

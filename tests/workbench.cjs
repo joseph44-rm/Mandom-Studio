@@ -53,6 +53,18 @@ async function main() {
       await p.click('#csv-dialog button[value="ok"]');
       await p.waitForFunction(n => document.getElementById("scene-title").textContent.includes(n), name);
     }
+    const brokenTime = Buffer.from("t_ms,target,measure\n0,1,2\n0,3,4\n5,5,6");
+    await p.setInputFiles("#file-input", {name:"time.csv", mimeType:"text/csv", buffer:brokenTime});
+    await p.waitForSelector("#csv-dialog[open]");
+    assert.match(await p.innerText("#csv-estimate"), /时间重复/);
+    await p.click('#csv-dialog button[value="ok"]');
+    await p.waitForFunction(() => document.getElementById("csv-error").textContent.includes("第 3 行"));
+    await p.check("#csv-fixed");
+    await p.fill("#csv-hz", "200");
+    assert.match(await p.innerText("#csv-estimate"), /每帧 5 ms/);
+    await p.click('#csv-dialog button[value="ok"]');
+    await p.waitForFunction(() => document.querySelector("#log-settings").textContent.includes("200 Hz"));
+    assert.equal(await p.locator("#qpid-target option").count(), 2);
     await openCSV("test.csv");
     assert.equal(await p.getAttribute("#page-studio","data-layout"), "quick");
     assert.equal(await p.inputValue("#qpid-cmd"), "ch:3");

@@ -4,6 +4,7 @@ import io
 import math
 import re
 from decimal import Decimal, InvalidOperation
+from itertools import islice
 from statistics import median
 
 from blackbox_codec import MandomHeader, MandomFrame, MandomChannelDesc, MANDOM_V2_VERSION
@@ -48,7 +49,9 @@ def preview(raw):
             u = match.group(1)
             unit = {"微秒":"us", "µs":"us", "μs":"us", "毫秒":"ms", "秒":"s"}.get(u, u or "")
             break
-    return dict(first=first, example=next(reader, []), header=header, time=index, unit=unit)
+    # 仅返回少量预览行，供用户在选择时间单位时估算频率。
+    rows = list(islice(reader, 32))
+    return dict(first=first, example=rows[0] if rows else [], rows=rows, header=header, time=index, unit=unit)
 
 
 def decode(raw, name, options):
@@ -59,7 +62,7 @@ def decode(raw, name, options):
     clock = options.get("time")
     unit = options.get("unit")
     scale = {"us":1, "ms":1000, "s":1000000}.get(unit)
-    if clock is not None and (type(clock) is not int or not 0 <= clock < len(columns) or not scale):
+    if clock is not None and (type(clock) is not int or not 0 <= clock < len(columns) or (not scale and options.get("fixed") is not True)):
         raise ValueError("请选择时间列及时间单位")
     hz = int(options.get("hz") or 0)
     # 保留原时间列索引，让改用固定 Hz 后仍能恢复时间戳，且时间列不会变成数据通道。
