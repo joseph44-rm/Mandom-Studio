@@ -24,6 +24,11 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Check Windows launcher without opening a browser
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: .\启动工作台.bat --check
+
       - name: Verify clean fresh-checkout regression suite
         env:
           PYTHONUTF8: "1"
