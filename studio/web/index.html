@@ -84,7 +84,7 @@
             <button type="button" class="lt-btn" data-layout="quick">快速调试</button>
             <button type="button" class="lt-btn active" data-layout="full">深度分析</button>
           </div>
-          <button id="btn-open-sweep" class="btn btn-secondary">批量自动调参</button>
+          <button id="btn-open-sweep" class="btn btn-secondary">批量扫描</button>
         </div>
 
         <div class="topbar-status">
@@ -630,11 +630,15 @@
       <div class="modal-header">
         <div>
           <h3>离线批量自动调参（网格扫描）</h3>
-          <p class="modal-sub">基于当前真实黑匣子切片与系统辨识模型，自动评估多组参数并排序</p>
+          <p class="modal-sub">用分叉前的记录辨识模型，分叉后评估候选参数。排名仅供离线比较。</p>
         </div>
         <button id="btn-close-sweep" class="icon-btn">✕</button>
       </div>
       <div class="modal-body">
+        <div class="sweep-action-row">
+          <span id="sweep-window"></span>
+          <button id="sweep-move" class="btn btn-secondary hidden">调整分叉点</button>
+        </div>
         <div class="sweep-action-row">
           <button id="btn-exec-sweep" class="btn btn-run-gold">开始扫描当前样本参数</button>
           <button id="cancel-sweep" class="btn btn-secondary hidden">取消扫描</button>

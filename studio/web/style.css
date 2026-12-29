@@ -1737,3 +1737,7 @@ html, body {
 
 #qpid-actions { display: flex; gap: 4px; flex-wrap: wrap; margin-bottom: 6px; }
 #qpid-actions .btn { flex: 1 0 auto; padding-inline: 5px; }
+
+.verdict-card summary { cursor: pointer; margin: 3px 0; }
+#sweep-window { color: var(--text-dim); font-size: 12px; }
+#sweep-move { flex-shrink: 0; }

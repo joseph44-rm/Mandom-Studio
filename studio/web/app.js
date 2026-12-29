@@ -296,7 +296,9 @@
     $("btn-run-sim").textContent = jobs.has("simulate") ? "正在编译并推演…" : "运行推演";
     $("btn-verify-replay").disabled = !analysisAvailable("verify_replay") || jobs.has("verify_replay");
     $("btn-verify-replay").textContent = jobs.has("verify_replay") ? "校验中…" : (state.meta?.numeric_comparison_available ? "仅比对数值" : state.meta?.project ? "自检基线" : "自检");
-    $("btn-exec-sweep").disabled = blocked || jobs.has("sweep") || state.simMode === "shadow";
+    const windowShort = state.forkIdx < 30 || state.frames.length - state.forkIdx < 5;
+    $("btn-exec-sweep").disabled = blocked || jobs.has("sweep") || state.simMode === "shadow" || windowShort;
+    $("sweep-move").classList.toggle("hidden", !windowShort || state.frames.length < 35 || state.simMode === "shadow");
     for (const id of ["btn-open-sweep", "btn-load-fixed", "btn-load-buggy"]) $(id).disabled = blocked;
     if (state.meta?.project) $("btn-load-buggy").disabled = false;
     $("cancel-analysis").classList.toggle("hidden", jobs.size === 0);
@@ -820,13 +822,15 @@
     $("btn-enter-studio").addEventListener("click", () => switchPage("studio"));
     $("btn-demo-pid").onclick = () => {
       const rows = ["t_us,target,measure,gyro,out"];
+      // 离散单轴模型。每拍先记录控制器输入与输出，再推进速度和位置。
+      let measure = 0, rate = 0;
       for (let i = 0; i < 1200; i++) {
         const t = i / 200;
         const target = 20 * Math.sin(3*t) + 5 * Math.sin(12*t);
-        const measure = 19 * Math.sin(3*t - .18) + 3 * Math.sin(12*t - .6);
-        const rate = 57 * Math.cos(3*t - .18) + 36 * Math.cos(12*t - .6);
         const out = 2 * (target - measure) - .1 * rate;
         rows.push([i*5000, target, measure, rate, out].join(","));
+        rate += (100 * out - 3 * rate) / 200;
+        measure += rate / 200;
       }
       handleUploadFile(new File([rows.join("\n")], "模拟练习-200Hz.csv"), {header:true, time:0, unit:"us"});
     };
@@ -1035,6 +1039,10 @@
 
     // 键盘快捷键
     window.addEventListener("keydown", (e) => {
+      if (!$("sweep-modal").classList.contains("hidden")) {
+        if (e.code === "Escape") $("btn-close-sweep").click();
+        return;
+      }
       if (document.querySelector("dialog[open]") || e.target.tagName === "SELECT") return;
       if (e.target.tagName === "TEXTAREA" || e.target.tagName === "INPUT") return;
       if (e.target.closest("#event-chips")) return;
@@ -1167,9 +1175,26 @@
     };
 
     // 批量自动调参弹窗
+    function describeSweep() {
+      const n = state.frames.length;
+      let hint = "辨识区间还需要足够的输出变化。";
+      if (state.simMode === "shadow") hint = "开环回放不支持排名，请选择条件推演或独立预测。";
+      else if (state.forkIdx < 30 || n - state.forkIdx < 5)
+        hint = n < 35 ? "记录太短，扫描至少需要 35 帧。" : "分叉前至少需 30 帧，从分叉点起至少需 5 帧。";
+      $("sweep-window").textContent = "分叉点 " + frameTimeStr(state.forkIdx) + " · 前 " + state.forkIdx +
+        " 帧，评估 " + (n - state.forkIdx) + " 帧。" + hint;
+      const next = Math.max(30, Math.floor(n / 2));
+      $("sweep-move").textContent = "将分叉点移到 " + frameTimeStr(next);
+      $("sweep-move").onclick = () => {
+        state.forkIdx = next;
+        stepFrame(next - state.playIdx);
+        invalidateAnalysis();
+        describeSweep();
+      };
+    }
     $("btn-open-sweep").addEventListener("click", () => {
+      describeSweep();
       $("sweep-modal").classList.remove("hidden");
-      if (state.simMode === "shadow") $("sweep-status").textContent = "开环回放不支持参数推荐";
     });
     $("btn-close-sweep").addEventListener("click", () => $("sweep-modal").classList.add("hidden"));
     $("btn-exec-sweep").addEventListener("click", runSweep);
@@ -1450,6 +1475,8 @@
       if (!data) return;
       if (!data.ok) {
         $("compile-status").textContent = "编译/执行出错";
+        $("verdict-card").className = "verdict-card warn";
+        $("verdict-card").textContent = "本次推演失败。" + (data.error || "请检查控制代码。");
         const errBox = $("compile-error");
         errBox.textContent = data.error || "未知错误";
         errBox.classList.remove("hidden");
@@ -1516,13 +1543,15 @@
         : "无（全程在容差内）";
       card.innerHTML = `
         <div class="verdict-text">
-          <strong>${icon} ${r.verdict}</strong><br />
+          <strong>${icon} ${state.meta.project ? "基线自检 · " : ""}${escaped(r.verdict)}</strong>
+          ${div ? '<br />首次分歧 ' + escaped(divTxt) : ""}
+          <details><summary>查看日志、快照和分项误差</summary>
           <span>日志身份: ${escaped(logId.filename || "--")} (SHA:${logId.content_sha256 || "--"}) · 基线代码: ${codeId.algo_file || "--"}(${codeMatchTxt}) · 参数: ${paramMatchTxt}</span><br />
           <span>快照有效: <strong>${r.checkpoint_valid ? "是" : "否"}</strong> · 零状态预热: <strong>${r.zero_state_warmup ? "是" : "否"}</strong> · 来源: ${si.source_label} (快照:${ckText}，预热:${si.warmup_steps}帧)</span><br />
           <span>输出误差: RMSE=${r.cmd_rmse} / Max=${r.cmd_max_err} · 首次分歧: <strong>${divTxt}</strong></span><br />
           <span>语义: ${si.checkpoint_semantics_label} · ${pidText}${pipeText}</span><br />
           <span style="opacity:0.88">诊断: ${r.diagnosis}</span><br />
-          <span style="opacity:0.78">边界: ${r.explicit_state_only_note || ""}</span>
+          <span style="opacity:0.78">边界: ${r.explicit_state_only_note || ""}</span></details>
         </div>`;
     } catch (e) {
       card.className = "verdict-card warn";
@@ -1547,9 +1576,9 @@
     vc.innerHTML = `
       <div class="verdict-text">
         <strong>${m.improved ? "✅" : "ℹ️"} 【${modeTitle}】${m.verdict}</strong><br />
-        <span style="opacity:0.88">证据说明: ${ev.assumption_note || ""}</span><br />
+        <span style="opacity:0.88">证据说明: ${ev.assumption_note || ""}</span><details><summary>查看辨识、快照与版本</summary>
         <span style="opacity:0.82">辨识: ${p.label} (有效样本 ${p.valid_samples}，R²=${p.r2}) · 快照有效:${res.checkpoint_valid ? "是" : "否"} · 零状态预热:${res.zero_state_warmup ? "是" : "否"} (${si.source_label}) ${si.note || ""}</span><br />
-        <span style="opacity:0.75">日志:${logId.content_sha256 || "--"} · 代码:${codeTag} · 参数:${paramTag}</span>
+        <span style="opacity:0.75">日志:${logId.content_sha256 || "--"} · 代码:${codeTag} · 参数:${paramTag}</span></details>
       </div>`;
 
     const rtype = state.header.robot_type;
@@ -1582,17 +1611,14 @@
   // 批量自动调参
   // ==========================================
   async function runSweep() {
-    if (!state.sampleId) return;
-    if (state.simMode === "shadow") {
-      $("sweep-status").textContent = "开环回放不支持参数推荐，请选择条件推演或独立预测";
-      return;
-    }
+    if (!state.sampleId || $("btn-exec-sweep").disabled) return;
     $("sweep-results").replaceChildren();
-    $("sweep-status").textContent = "正在平行宇宙中批量评估多组参数...";
+    $("sweep-status").textContent = "正在评估多组参数…";
     const data = await calculate("sweep");
     if (!data) return;
     if (!data.ok) {
-      $("sweep-status").textContent = "扫描失败：" + data.error;
+      $("sweep-status").textContent = "未生成排名。" + data.error +
+        (data.error?.includes("激励不足") ? " 请在时间轴选取输出有明显变化之后的位置，点击「设为分叉点」再试。" : "");
       return;
     }
     $("sweep-status").textContent = `已完成，按综合代价分从优到劣排列（共展示 Top ${data.ranking.length}）`;
@@ -2026,7 +2052,7 @@
         { name: "目标", color: "#629ed4", data: f.map((x) => x.target), dash: [4, 3] },
         { name: "真实历史", color: "#d46a6a", data: f.map((x) => x.measure) },
       ];
-      if (s) list.push({ name: "平行宇宙", color: "#52b086", data: s.measure, lw: 2.0 });
+      if (s) list.push({ name: "推演反馈", color: "#52b086", data: s.measure, lw: 2.0 });
       return list;
     }
     if (state.scopeView === "output") {
