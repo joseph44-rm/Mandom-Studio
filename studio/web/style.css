@@ -1300,7 +1300,15 @@ html, body {
   color: var(--text-dim);
 }
 
-.slider-head span:last-child {
+#trial-status:not(:empty) { margin-bottom: 8px; color: var(--gold); }
+.param-number:invalid { outline: 1px solid var(--red); }
+.param-number {
+  width: 112px;
+  padding: 2px 4px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--bg-canvas);
+  text-align: right;
   font-family: var(--font-mono);
   color: var(--text);
 }

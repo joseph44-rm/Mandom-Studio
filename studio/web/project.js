@@ -1,5 +1,5 @@
 // 工程包只保存在用户选择的文件中。打开时不执行代码。
-function projectEditor(state, quickParams, apply) {
+function projectEditor(state, quickParams, currentTrial, apply) {
   const $ = id => document.getElementById(id);
   const dlg = $("project-dialog");
   const labels = {target:"目标", measure:"反馈", rate:"速度", cmd_out:"输出",
@@ -163,12 +163,18 @@ function projectEditor(state, quickParams, apply) {
     const {start, span, a:cursorA, b:cursorB} = state.scopeWindow;
     const view = {fork:state.forkIdx, mode:state.simMode, checkpoint:$("chk-use-checkpoint").checked,
       scope:$("sel-replay-scope").value, tab:state.scopeView, channels:state.activeCustomCh, window:{start, span, a:cursorA, b:cursorB}};
+    // 草稿不参与基线指纹，也不在打开工程时自动应用。
+    view.trial = currentTrial() || state.savedTrial || undefined;
     const data = {format:"mandomproj/1", source:state.source, config, project_hash:state.meta.project_hash, view};
     const url = URL.createObjectURL(new Blob([JSON.stringify(data)], {type:"application/json"}));
     const a = document.createElement("a");
     a.href = url;
     a.download = config.name + ".mandomproj";
     a.click();
+    if (view.trial) {
+      state.savedTrial = view.trial;
+      $("btn-load-trial").classList.remove("hidden");
+    }
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
   return async (file, valid) => {

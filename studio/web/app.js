@@ -291,7 +291,13 @@
   }
 
   function refreshActions() {
-    const blocked = !analysisAvailable();
+    const invalid = document.querySelector("#param-sliders input:invalid");
+    const blocked = !analysisAvailable() || !!invalid;
+    $("project-save").disabled = !!invalid;
+    const trial = state.meta?.project && currentTrial();
+    $("trial-status").textContent = invalid ? invalid.getAttribute("aria-label") + " 超出范围，请输入 " + invalid.min + " 至 " + invalid.max + " 的有效数值。" :
+      trial ? "正在试调 · 保存工程时另存草稿，自检仍使用原基线。" :
+      state.savedTrial ? "当前使用基线 · 有试调草稿可载入。" : "";
     $("btn-run-sim").disabled = blocked || jobs.has("simulate");
     $("btn-run-sim").textContent = jobs.has("simulate") ? "正在编译并推演…" : "运行推演";
     $("btn-verify-replay").disabled = !analysisAvailable("verify_replay") || jobs.has("verify_replay");
@@ -299,7 +305,8 @@
     const windowShort = state.forkIdx < 30 || state.frames.length - state.forkIdx < 5;
     $("btn-exec-sweep").disabled = blocked || jobs.has("sweep") || state.simMode === "shadow" || windowShort;
     $("sweep-move").classList.toggle("hidden", !windowShort || state.frames.length < 35 || state.simMode === "shadow");
-    for (const id of ["btn-open-sweep", "btn-load-fixed", "btn-load-buggy"]) $(id).disabled = blocked;
+    $("btn-open-sweep").disabled = blocked;
+    for (const id of ["btn-load-fixed", "btn-load-buggy"]) $(id).disabled = !analysisAvailable();
     if (state.meta?.project) $("btn-load-buggy").disabled = false;
     $("cancel-analysis").classList.toggle("hidden", jobs.size === 0);
     $("cancel-sweep").classList.toggle("hidden", !jobs.has("sweep"));
@@ -380,10 +387,21 @@
     };
   }
 
-  const openProject = projectEditor(state, quickParams, (data, view) => {
+  const openProject = projectEditor(state, quickParams, currentTrial, (data, view) => {
     datasetVersion++;
     applyLoadedDataset(data);
     if (view) {
+      if (view.trial) {
+        const {values, code} = view.trial;
+        const valid = values && state.meta.param_schema.every(({key,min,max}) =>
+          Number.isFinite(values[key]) && values[key] >= min && values[key] <= max);
+        if (valid && (code === undefined || typeof code === "string")) {
+          state.savedTrial = {values, code};
+          $("btn-load-trial").classList.remove("hidden");
+        } else {
+          alert("试调草稿格式或参数范围异常，已忽略草稿，仍可使用工程基线。");
+        }
+      }
       state.scopeWindow = createScopeWindow(state.axis, view.window);
       const radio = [...document.querySelectorAll('input[name="sim-mode"]')].find(el => el.value === view.mode);
       if (radio) { radio.checked = true; state.simMode = radio.value; }
@@ -405,6 +423,8 @@
   });
 
   function applyLoadedDataset(data) {
+    state.savedTrial = null;
+    $("btn-load-trial").classList.add("hidden");
     state.source = data.source;
     $("log-settings").classList.toggle("hidden", !data.source || !data.header.channels?.length);
     $("log-settings").textContent = data.meta.is_csv ? data.header.sample_rate_hz + " Hz · 通道" : "通道设置";
@@ -773,6 +793,15 @@
     }
   }
 
+  function currentTrial() {
+    const baseline = state.meta.project;
+    const values = Object.fromEntries(state.meta.param_schema.map(({key}) => [key, getParamVal(key)]));
+    const code = $("code-editor").value;
+    if (code !== baseline.code.replace(/\r\n?/g, "\n")) return {values, code};
+    if (JSON.stringify(state.params) !== JSON.stringify(baseline.params)) return {values};
+    return null;
+  }
+
   function buildParamSliders() {
     const box = $("param-sliders");
     box.innerHTML = "";
@@ -784,16 +813,26 @@
       wrap.innerHTML = `
         <div class="slider-head">
           <span>${item.label}</span>
-          <span id="val-${item.key}">${val}</span>
+          <input class="param-number" type="number" aria-label="${item.key}" id="val-${item.key}"
+            min="${item.min}" max="${item.max}" step="any" required value="${val}" />
         </div>
         <input id="sl-${item.key}" type="range" min="${item.min}" max="${item.max}" step="${item.step}" value="${val}" />
       `;
-      const input = wrap.querySelector("input");
+      const input = wrap.querySelector('input[type="range"]');
+      const field = wrap.querySelector(".param-number");
+      field.title = "范围 " + item.min + " 至 " + item.max;
+      field.addEventListener("input", () => {
+        if (field.validity.valid) {
+          input.value = field.value;
+          setParamVal(item.key, field.valueAsNumber);
+        }
+        invalidateAnalysis();
+      });
       input.addEventListener("input", () => {
         const num = parseFloat(input.value);
         setParamVal(item.key, num);
+        field.value = num;
         invalidateAnalysis();
-        wrap.querySelector(`#val-${item.key}`).textContent = num;
       });
       box.appendChild(wrap);
     }
@@ -806,7 +845,7 @@
       const sl = $(`sl-${item.key}`);
       const lbl = $(`val-${item.key}`);
       if (sl) sl.value = v;
-      if (lbl) lbl.textContent = v;
+      if (lbl) lbl.value = v;
     }
   }
 
@@ -1001,6 +1040,18 @@
       $("scope-norm").classList.toggle("active", state.scopeNormalize);
       drawScope();
     });
+    $("btn-load-trial").onclick = () => {
+      const trial = state.savedTrial;
+      if (!trial || !state.meta?.project) return;
+      if ((trial.code !== undefined || currentTrial()) &&
+          !confirm("载入将替换编辑器里的试调参数和代码。草稿独立于基线指纹，请核对来源和代码后再运行。继续吗？")) return;
+      state.params = structuredClone(state.meta.project.params);
+      for (const {key} of state.meta.param_schema) setParamVal(key, trial.values[key]);
+      $("code-editor").value = trial.code ?? state.meta.project.code;
+      syncSliders();
+      invalidateAnalysis();
+      if (trial.code !== undefined) document.querySelector('.itab-btn[data-itab="code"]').click();
+    };
     $("btn-load-buggy").addEventListener("click", () => {
       if (!state.meta) return;
       state.params = structuredClone(state.meta.buggy_params);
@@ -1360,12 +1411,14 @@
       }).then(r => r.json());
       if (!dialog.open || version !== datasetVersion) return;
       if (!data.ok) throw Error(data.error);
-      const {forkIdx, playIdx, scopeWindow, scopeView, activeCustomCh, layoutMode, params} = state;
+      const {forkIdx, playIdx, scopeWindow, scopeView, activeCustomCh, layoutMode, params, savedTrial} = state;
       const code = $("code-editor").value;
       const fields = [...document.querySelectorAll(".qpid-grid select,.qpid-params input[type=number]")].map(el => [el.id,el.value]);
       invalidateAnalysis();
       applyLoadedDataset(data);
       state.params = params;
+      state.savedTrial = savedTrial;
+      $("btn-load-trial").classList.toggle("hidden", !savedTrial);
       state.code = $("code-editor").value = code;
       syncSliders();
       state.forkIdx = forkIdx;

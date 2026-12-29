@@ -18,7 +18,15 @@ async function main() {
     const p = await browser.newPage({ viewport:{width:1440, height:900} });
     const errors = [];
     p.on("pageerror", e => { errors.push(e.message); console.error(e); });
-    p.on("dialog", async d => { errors.push(d.message()); await d.dismiss(); });
+    let reopenProject = false;
+    p.on("dialog", async d => {
+      if (reopenProject && d.type() === "confirm" && d.message().includes("仅打开可信工程")) {
+        reopenProject = false;
+        return d.accept();
+      }
+      errors.push(d.message());
+      await d.dismiss();
+    });
     p.setDefaultTimeout(10000);
     await p.goto("http://127.0.0.1:" + port);
     await p.click("#btn-enter-studio");
@@ -172,6 +180,30 @@ async function main() {
     assert.equal(await p.locator("#sweep-results button").count(), 9);
     await p.locator("#sweep-results button").first().click();
     await p.waitForSelector("#metrics-grid > *");
+    await p.fill("#val-kp", "99");
+    assert(await p.isDisabled("#btn-run-sim"));
+    assert(await p.isDisabled("#project-save"));
+    await p.fill("#val-kp", "2.137");
+    const saving = p.waitForEvent("download");
+    await p.click("#project-save");
+    const saved = require("node:fs").readFileSync(await (await saving).path());
+    const doc = JSON.parse(saved);
+    assert.equal(doc.config.params.kp, 2);
+    assert.equal(doc.view.trial.values.kp, 2.137);
+    assert.equal(doc.view.fork, 600);
+    await p.reload();
+    reopenProject = true;
+    await p.setInputFiles("#home-file-input", {name:"trial.mandomproj", mimeType:"application/json", buffer:saved});
+    await p.waitForSelector("#btn-load-trial");
+    assert.equal(await p.inputValue("#val-kp"), "2");
+    assert(await p.isDisabled("#btn-run-sim"));
+    await p.click("#btn-load-trial");
+    assert.equal(await p.inputValue("#val-kp"), "2.137");
+    await p.click("#btn-verify-replay");
+    await p.waitForSelector("#btn-run-sim:enabled");
+    assert.equal(await p.inputValue("#val-kp"), "2.137");
+    await p.click("#btn-load-buggy");
+    assert.equal(await p.inputValue("#val-kp"), "2");
     await p.click('.rail-btn[data-page="capture"]');
     for (const mode of ["firewater", "justfloat", "mxpt"]) {
       await p.selectOption("#cap-mode", mode);
