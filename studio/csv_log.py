@@ -62,7 +62,9 @@ def decode(raw, name, options):
     if clock is not None and (type(clock) is not int or not 0 <= clock < len(columns) or not scale):
         raise ValueError("请选择时间列及时间单位")
     hz = int(options.get("hz") or 0)
-    if clock is None and not 1 <= hz <= 1000000:
+    # 保留原时间列索引，让改用固定 Hz 后仍能恢复时间戳，且时间列不会变成数据通道。
+    fixed = clock is None or options.get("fixed") is True
+    if fixed and not 1 <= hz <= 1000000:
         raise ValueError("无时间列时请填写真实记录频率")
     selected = [i for i in range(len(columns)) if i != clock]
     if not selected:
@@ -87,7 +89,7 @@ def decode(raw, name, options):
             continue
         if len(row) != len(columns):
             raise ValueError(f"第 {line} 行有 {len(row)} 列，应为 {len(columns)} 列")
-        if clock is None:
+        if fixed:
             ts = round(len(frames)*1000000/hz)
         else:
             try:
@@ -120,7 +122,7 @@ def decode(raw, name, options):
         frames.append(MandomFrame(ts, custom_values=values, valid_roles=frozenset()))
     if len(frames) < 2:
         raise ValueError("至少需要两行数据")
-    if clock is not None:
+    if not fixed:
         hz = max(1, round(1e6 / median(b-a for a,b in zip(timestamps, timestamps[1:]))))
     header = MandomHeader(0, 0, hz, len(frames), 0, name, version=MANDOM_V2_VERSION,
                           channels=channels, frame_size=0)

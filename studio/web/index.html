@@ -212,6 +212,7 @@
                 </div>
                 <div id="scope-legend" aria-label="当前曲线"></div>
                 <div class="scope-tools">
+                  <button id="log-settings" class="hidden" title="编辑记录频率和通道名称">通道设置</button>
                   <button id="cursor-a" title="在播放头设置 A，也可 Shift + 单击波形">设 A</button>
                   <button id="cursor-b" title="在播放头设置 B，也可 Alt + 单击波形">设 B</button>
                   <button id="cursor-clear">清除</button>
@@ -731,6 +732,22 @@
       </div>
     </div>
   </div>
+
+  <dialog id="log-dialog" class="work-dialog">
+    <form id="log-form">
+      <header><strong>记录设置</strong><button type="button" class="btn btn-secondary" id="log-cancel">取消</button></header>
+      <div id="log-clock" class="work-grid">
+        <label>时间依据<select id="log-source" class="ctrl-input"><option value="original">原始时间列</option><option value="fixed">固定记录频率</option></select></label>
+        <label id="log-hz-row">记录频率 Hz<input id="log-hz" class="ctrl-input" type="number" min="1" max="1000000" required></label>
+        <label id="log-unit-row">时间单位<select id="log-unit" class="ctrl-input"><option value="us">微秒</option><option value="ms">毫秒</option><option value="s">秒</option></select></label>
+      </div>
+      <p id="log-notice"></p>
+      <strong>通道名称</strong>
+      <div id="log-names" class="work-grid"></div>
+      <p>保留原文件、单位和通道顺序。修改后清除旧结果，已绑定工程需重新自检。</p>
+      <footer><span id="log-error" role="alert"></span><button class="btn btn-run-gold" id="log-apply">应用设置</button></footer>
+    </form>
+  </dialog>
 
   <dialog id="csv-dialog" class="work-dialog">
     <form method="dialog">

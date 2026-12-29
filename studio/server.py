@@ -54,10 +54,24 @@ UPLOAD_CACHE: Dict[str, Tuple[MandomHeader, List[MandomFrame], Dict[str, Any]]] 
 CAPTURE_MANAGER = SerialCaptureManager(captures_dir=CAPTURES_DIR)
 
 
-def _build_upload_payload(filename: str, raw: bytes, project=None, csv_options=None) -> Dict[str, Any]:
+def _project_hash(raw_sha, options, config, aliases):
+    fields = [raw_sha, options, config]
+    if aliases is not None:
+        fields.append(aliases)
+    return projects.signature(fields)
+
+
+def _build_upload_payload(filename: str, raw: bytes, project=None, csv_options=None, aliases=None) -> Dict[str, Any]:
     """解析 .mandom 并按内容 SHA256 指纹匹配基线（供 /api/upload 与 /api/capture/open 共用）。"""
     is_csv = csv_options is not None
     hdr, frms = csv_log.decode(raw, filename, csv_options) if is_csv else decode_mandom(raw)
+    if aliases is not None:
+        if (not isinstance(aliases, list) or len(aliases) != len(hdr.channels)
+                or any(not isinstance(x, str) or not x.strip() or len(x) > 64
+                       or not x.isprintable() for x in aliases)):
+            raise ValueError("通道名称须逐列提供，每项 1 到 64 个可显示字符")
+        for ch, alias in zip(hdr.channels, aliases):
+            ch.name = alias.strip()
     uid = f"upload_{uuid.uuid4().hex[:8]}"
     rec_fork = max(0, min(len(frms) - 2, hdr.trigger_index - int(hdr.sample_rate_hz * 0.5))) if hdr.trigger_reason else 0
     raw_sha = hashlib.sha256(raw).hexdigest()
@@ -103,15 +117,17 @@ def _build_upload_payload(filename: str, raw: bytes, project=None, csv_options=N
         "sweep_ranges": base_meta["sweep_ranges"],
     }
     source = dict(filename=filename, content_b64=base64.b64encode(raw).decode(), sha256=raw_sha)
+    if aliases is not None:
+        source["aliases"] = aliases
     if is_csv:
         source["csv_options"] = csv_options
         meta.update(is_csv=True, subtitle=f"CSV · {len(frms)} 帧 · {hdr.sample_rate_hz} Hz",
                     binding_warning="原始表格已打开。选择「绑定工程」确认通道和控制代码。",
-                    bug_summary="周期按时间列的中位间隔估算。" if csv_options.get("time") is not None
+                    bug_summary="周期按时间列的中位间隔估算。" if csv_options.get("time") is not None and not csv_options.get("fixed")
                                 else "时间由固定采样率生成，无法识别漏拍。")
     if project is not None:
         projects.configure(hdr, frms, project, meta)
-        meta["project_hash"] = projects.signature([raw_sha, csv_options, project])
+        meta["project_hash"] = _project_hash(raw_sha, csv_options, project, aliases)
     UPLOAD_CACHE[uid] = (hdr, frms, meta)
     events = extract_events(frms, hdr.trigger_index if hdr.trigger_reason else -1)
     return {
@@ -892,9 +908,9 @@ class MandomHandler(BaseHTTPRequestHandler):
                 if hashlib.sha256(raw).hexdigest() != source["sha256"]:
                     raise ValueError("工程内的日志与原始指纹不一致")
                 options = source.get("csv_options")
-                if body.get("project_hash") is not None and projects.signature([source["sha256"], options, config]) != body["project_hash"]:
+                if body.get("project_hash") is not None and _project_hash(source["sha256"], options, config, source.get("aliases")) != body["project_hash"]:
                     raise ValueError("工程配置已变化，请重新核对代码、参数和通道")
-                self._send_json(200, _build_upload_payload(source["filename"], raw, config, options))
+                self._send_json(200, _build_upload_payload(source["filename"], raw, config, options, source.get("aliases")))
                 return
 
             if path == "/api/csv/preview":
@@ -906,7 +922,7 @@ class MandomHandler(BaseHTTPRequestHandler):
                 filename = str(body.get("filename", "custom.mandom"))
                 b64 = str(body.get("content_b64", ""))
                 raw = base64.b64decode(b64)
-                self._send_json(200, _build_upload_payload(filename, raw, csv_options=body.get("csv_options")))
+                self._send_json(200, _build_upload_payload(filename, raw, csv_options=body.get("csv_options"), aliases=body.get("aliases")))
                 return
 
             if path == "/api/capture/start":

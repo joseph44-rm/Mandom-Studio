@@ -388,6 +388,8 @@
 
   function applyLoadedDataset(data) {
     state.source = data.source;
+    $("log-settings").classList.toggle("hidden", !data.source || !data.header.channels?.length);
+    $("log-settings").textContent = data.meta.is_csv ? data.header.sample_rate_hz + " Hz · 通道" : "通道设置";
     const project = !!data.meta.project;
     $("project-save").classList.toggle("hidden", !project);
     $("project-edit").textContent = project ? "工程设置" : "绑定工程";
@@ -876,6 +878,9 @@
     for (const id of ["chk-use-checkpoint", "sel-replay-scope"]) $(id).addEventListener("change", invalidateAnalysis);
     $("btn-run-sim").addEventListener("click", runSimulation);
     $("btn-verify-replay").addEventListener("click", runConsistencyCheck);
+    $("log-settings").onclick = showLogSettings;
+    $("log-cancel").onclick = () => $("log-dialog").close();
+    $("log-form").onsubmit = applyLogSettings;
     $("btn-qpid-run").addEventListener("click", () => runQuickPid("run"));
     $("btn-qpid-est").addEventListener("click", () => runQuickPid("estimate"));
     for (const key of gainKeys) {
@@ -1204,6 +1209,86 @@
     state.playIdx = state.axis.nearest(ratio);
     state.playTime = state.axis.times[state.playIdx];
     renderAll();
+  }
+
+  function showLogSettings() {
+    const csv = state.source.csv_options;
+    const clock = $("log-source");
+    $("log-clock").hidden = !csv;
+    clock.options[0].disabled = csv?.time == null;
+    clock.value = csv?.time != null && !csv.fixed ? "original" : "fixed";
+    $("log-unit").value = csv?.unit || "us";
+    $("log-hz").value = state.header.sample_rate_hz;
+    clock.onchange = () => {
+      const fixed = clock.value === "fixed";
+      $("log-hz").disabled = $("log-hz-row").hidden = !csv || !fixed;
+      $("log-unit-row").hidden = !csv || fixed;
+      $("log-notice").textContent = !csv ? "二进制日志沿用设备时间戳。" :
+        fixed ? "按等间隔重建时间轴，无法判断漏拍。原始时间列可随时恢复。" : "按原始时间列计算周期并保留断层。";
+    };
+    clock.onchange();
+    $("log-error").textContent = "";
+    $("log-names").replaceChildren(...state.header.channels.map((ch,i) => {
+      const label = document.createElement("label"), input = document.createElement("input");
+      label.textContent = "CH" + (i+1) + (ch.unit ? " · " + ch.unit : "");
+      input.value = ch.name;
+      input.required = true;
+      input.maxLength = 64;
+      input.className = "ctrl-input";
+      label.append(input);
+      return label;
+    }));
+    $("log-dialog").showModal();
+  }
+
+  async function applyLogSettings(e) {
+    e.preventDefault();
+    const dialog = $("log-dialog");
+    const source = structuredClone(state.source);
+    source.aliases = [...$("log-names").querySelectorAll("input")].map(el => el.value.trim());
+    const csv = source.csv_options;
+    if (csv) {
+      csv.fixed = $("log-source").value === "fixed";
+      if (csv.fixed) csv.hz = Number($("log-hz").value);
+      else csv.unit = $("log-unit").value;
+    }
+    const config = state.meta.project;
+    const version = ++datasetVersion;
+    $("log-apply").disabled = true;
+    try {
+      const body = config ? {source, config} : source;
+      const data = await fetch(config ? "/api/project" : "/api/upload", {
+        method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body),
+      }).then(r => r.json());
+      if (!dialog.open || version !== datasetVersion) return;
+      if (!data.ok) throw Error(data.error);
+      const {forkIdx, playIdx, scopeWindow, scopeView, activeCustomCh, layoutMode, params} = state;
+      const code = $("code-editor").value;
+      const fields = [...document.querySelectorAll(".qpid-grid select,.qpid-params input[type=number]")].map(el => [el.id,el.value]);
+      invalidateAnalysis();
+      applyLoadedDataset(data);
+      state.params = params;
+      state.code = $("code-editor").value = code;
+      syncSliders();
+      state.forkIdx = forkIdx;
+      state.playIdx = playIdx;
+      state.playTime = state.axis.times[playIdx];
+      state.scopeWindow.a = scopeWindow.a;
+      state.scopeWindow.b = scopeWindow.b;
+      state.activeCustomCh = activeCustomCh;
+      buildCustomChannelPills(state.header.channels);
+      fields.forEach(([id,value]) => { $(id).value = value; });
+      syncQuickPidMode();
+      syncGainRanges();
+      setLayoutMode(layoutMode);
+      document.querySelector('#scope-tabs [data-view="' + scopeView + '"]')?.click();
+      dialog.close();
+      invalidateAnalysis();
+    } catch (err) {
+      $("log-error").textContent = err.message;
+    } finally {
+      $("log-apply").disabled = false;
+    }
   }
 
   async function csvSettings(b64, version) {

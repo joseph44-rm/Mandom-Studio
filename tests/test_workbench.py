@@ -116,6 +116,30 @@ int main(void) {
         self.assertEqual(data["frames"][0]["p_lim"], 80)
         self.assertIsNone(data["frames"][0]["rpm"])
 
+    def test_log_adjustments(self):
+        raw = b"t_ms,target,measure,gyro,out\n0,0,1,2,3\n4,5,6,7,8\n9,9,10,11,12"
+        opts = dict(header=True, time=0, unit="ms", fixed=True, hz=500)
+        names = ["输入", "反馈", "速率", "电流"]
+        status, data = _post_json("/api/upload", dict(filename="manual.csv",
+            content_b64=base64.b64encode(raw).decode(), csv_options=opts, aliases=names))
+        self.assertEqual(status, 200, data.get("error"))
+        self.assertEqual([x["timestamp_us"] for x in data["frames"]], [0, 2000, 4000])
+        self.assertEqual(len(data["frames"][0]["ch"]), 4)
+        _, _, meta, code = server._load_dataset("gimbal_crash")
+        config = dict(name="重采样", model=1, code=code, params=meta["buggy_params"],
+                      mapping=dict(target=0, measure=1, rate=2, cmd_out=3))
+        source = data["source"]
+        source["csv_options"]["fixed"] = False
+        payload = dict(source=source, config=config)
+        status, bound = _post_json("/api/project", payload)
+        self.assertEqual(status, 200, bound.get("error"))
+        self.assertEqual(bound["frames"][-1]["timestamp_us"], 9000)
+        self.assertEqual(bound["header"]["channels"][3]["name"], names[3])
+        payload["project_hash"] = bound["meta"]["project_hash"]
+        self.assertEqual(_post_json("/api/project", payload)[0], 200)
+        source["aliases"][0] = "改变"
+        self.assertEqual(_post_json("/api/project", payload)[0], 400)
+
     def test_csv_replay(self):
         _, frames, meta, code = server._load_dataset("robocon_catapult")
         rows = ["时间(us),目标,反馈,速度,输出"]
