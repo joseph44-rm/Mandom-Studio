@@ -24,3 +24,6 @@ tests/*.bin
 cmake-build-*/
 .DS_Store
 Thumbs.db
+
+# Windows 便携版依赖缓存与成品
+/dist/

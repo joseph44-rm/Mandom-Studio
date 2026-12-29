@@ -9,7 +9,8 @@ cd /d "%~dp0" || exit /b 1
 
 set "PY_CMD="
 set "PY_ARGS="
-if exist ".venv\Scripts\python.exe" call :probe ".venv\Scripts\python.exe"
+if exist "runtime\python.exe" call :probe "runtime\python.exe"
+if not defined PY_CMD if exist ".venv\Scripts\python.exe" call :probe ".venv\Scripts\python.exe"
 if not defined PY_CMD for /f "delims=" %%I in ('where.exe python.exe 2^>nul') do (
     if not defined PY_CMD if /i not "%%I"=="%LOCALAPPDATA%\Microsoft\WindowsApps\python.exe" call :probe "%%I"
 )

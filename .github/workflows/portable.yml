@@ -1,0 +1,28 @@
+name: Windows portable
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  portable:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Assemble pinned runtime and application
+        run: python tools/build_portable.py
+      - name: Check extracted launcher and embedded serial support
+        shell: pwsh
+        run: |
+          python -m zipfile -e dist/Mandom-Studio-win-x64.zip "dist/首次 使用"
+          Set-Location "dist/首次 使用/Mandom-Studio"
+          .\启动工作台.bat --check
+          if ($LASTEXITCODE) { throw "Startup failed" }
+          .\runtime\python.exe -c "import serial,server; assert server.HAS_PYSERIAL; server.create_server(port=0).server_close()"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Mandom-Studio-win-x64
+          path: dist/Mandom-Studio-win-x64.zip
+          if-no-files-found: error

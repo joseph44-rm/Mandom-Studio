@@ -23,7 +23,9 @@
 
 ## 1. 启动工作台（30 秒）
 
-**只需要 Python 3.10+**（核心看波与「快速 PID」零第三方依赖，**不需要安装 GCC**）。
+**Windows x64 便携版**带有 Python 和 pyserial。先完整解压到可写目录，再双击「启动工作台.bat」。看波形、快速 PID 和收串口可离线使用。深度自检和代码推演还需要本机 GCC 或 Clang。换版本前请备份 samples/captures 下的记录。
+
+**源码版**需要 Python 3.10+。GitHub 的 Download ZIP 只含源码。维护者可在 Actions 中手动运行 Windows portable 工作流获取便携包，也可在 Git 仓库中运行 `python tools/build_portable.py` 生成 `dist/Mandom-Studio-win-x64.zip`。打包脚本校验 [Python 嵌入版](https://www.python.org/downloads/release/python-31312/) 和 [pyserial](https://pypi.org/project/pyserial/3.5/) 的 SHA-256，首次打包需联网。
 
 * 在 Windows 上完整解压后，双击根目录 [`启动工作台.bat`](启动工作台.bat)，保留命令行窗口。若没有自动打开，请用浏览器访问窗口里显示的本地地址。
 * 也可在 PowerShell 运行 `.\启动工作台.bat --check`，检查实际选用的 Python、编译器和串口依赖。启动器优先使用项目 `.venv`，也支持 PATH 中的 Python 和 `py -3`。
