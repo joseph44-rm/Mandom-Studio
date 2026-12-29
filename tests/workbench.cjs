@@ -166,6 +166,7 @@ async function main() {
     await p.check("#project-confirm");
     await p.click("#project-apply");
     await p.waitForSelector("#project-save:visible");
+    assert.match(await p.innerText("#hud-overlay"), /视觉:未记录/);
     assert(await p.isDisabled("#btn-run-sim"));
     p.setDefaultTimeout(30000);
     await p.click("#btn-verify-replay");

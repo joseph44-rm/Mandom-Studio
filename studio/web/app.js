@@ -106,6 +106,7 @@
         pill.classList.remove("warn");
       } else {
         pill.textContent = "未检测到 GCC/Clang 编译器";
+        $("home-compiler").textContent = "当前可看波形和试算 PID。深度自检与推演需要 GCC 或 Clang，安装后请重启工作台。";
         pill.classList.add("warn");
       }
       if (data.port) {
@@ -1825,7 +1826,7 @@
       <span>目标 <strong>${f.target?.toFixed(2) ?? "—"}</strong></span>
       <span class="t-red">真实 ${f.measure?.toFixed(2) ?? "—"}</span>
       ${simM !== null ? `<span class="t-green">推演 ${simM.toFixed(2)}</span>` : ""}
-      <span>输出 <strong>${f.cmd_out == null ? "—" : Math.round(f.cmd_out)}</strong></span>
+      <span>输出 <strong>${f.cmd_out == null ? "—" : +f.cmd_out.toPrecision(6)}</strong></span>
       <span>缓冲 <strong>${f.buf_j?.toFixed(1) ?? "—"}J</strong></span>
       <span class="t-gold">分叉 ${frameTimeStr(state.forkIdx)}</span>
       <span class="${f.p24v == null || (f.p24v & 0x02) ? "" : "t-red"}">24V:${p24}</span>
@@ -1965,7 +1966,7 @@
       if (simM !== null) drawTurret(simM, "#52b086", true, "平行宇宙");
 
       ctx.restore();
-      $("hud-overlay").innerHTML = `<span>视觉:${f.v_ok ? `${f.v_age}ms` : "<b style='color:#d46a6a'>丢帧!</b>"}</span><span>偏差:${(f.target - f.measure).toFixed(1)}°</span>`;
+      $("hud-overlay").innerHTML = `<span>视觉:${f.v_ok == null ? "未记录" : f.v_ok ? `${f.v_age}ms` : "<b style='color:#d46a6a'>丢帧!</b>"}</span><span>偏差:${(f.target - f.measure).toFixed(1)}°</span>`;
     } else if (rtype === 2) {
       // 全向底盘速度箭头 + 60J 缓冲能量双弧仪表
       ctx.save();
@@ -2135,7 +2136,7 @@
         { name: "真实功率(W)", color: "#d46a6a", data: f.map((x) => x.p_act) },
         { name: "真实缓冲(J)", color: "#c9a24b", data: f.map((x) => x.buf_j) },
       ];
-      if (s) list.push({ name: "推演缓冲(J)", color: "#52b086", data: s.buf_j, lw: 2.0 });
+      if (s && state.header.robot_type === 2) list.push({ name: "推演缓冲(J)", color: "#52b086", data: s.buf_j, lw: 2.0 });
       return list;
     }
     return [
@@ -2179,8 +2180,9 @@
   }
 
   function drawScope() {
-    document.querySelector('#scope-tabs [data-view="output"]').textContent =
-      state.quickPidResult || quickTracks() ? "输出对比" : "输出与 P/I/D";
+    const outputTab = document.querySelector('#scope-tabs [data-view="output"]');
+    const label = state.quickPidResult || state.header?.channels?.length ? "输出对比" : "输出与 P/I/D";
+    if (outputTab.textContent !== label) outputTab.textContent = label;
     $("custom-ch-bar").classList.toggle("hidden", state.scopeView !== "custom");
     const scopeCanvas = $("canvas-scope");
     const wrap = $("scope-wrap");
@@ -2235,6 +2237,20 @@
       return { mn, mx, span: Number.isFinite(mn) ? mx - mn : 0 };
     });
     const validRanges = ranges.filter((r) => Number.isFinite(r.mn));
+    if (!validRanges.length) {
+      const hints = {
+        output: "请选择历史输出通道，或计算快速 PID",
+        power: "此记录缺少功率或缓冲数据",
+        vision: "此记录缺少速率或视觉数据",
+        tracking: "请核对目标和反馈通道",
+        custom: "请在上方选择通道",
+      };
+      ctx.fillStyle = "#a1a1aa";
+      ctx.font = "13px sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillText(series.length ? "当前窗口无有效采样，试试全览" : hints[state.scopeView], w / 2, h / 2, w - 16);
+      return;
+    }
     let minV = validRanges.length ? Math.min(...validRanges.map((r) => r.mn)) : -1;
     let maxV = validRanges.length ? Math.max(...validRanges.map((r) => r.mx)) : 1;
     if (Math.abs(maxV - minV) < 1e-4) {
