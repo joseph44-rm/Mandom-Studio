@@ -117,6 +117,11 @@ async function main() {
     await p.fill("#log-hz", "500");
     await p.click("#log-apply");
     await p.waitForFunction(() => document.querySelector("#log-settings").textContent.includes("500 Hz"));
+    await p.click("#project-edit");
+    assert.equal(await p.inputValue("#project-code"), "");
+    await p.click("#project-use-pid");
+    assert.match(await p.innerText("#project-error"), /max_out/);
+    await p.click("#project-close");
     await p.click('#layout-toggle [data-layout="full"]');
     assert(await p.locator(".panel-3d").isVisible());
     await p.click('.rail-btn[data-page="capture"]');

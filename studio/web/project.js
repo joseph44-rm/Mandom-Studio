@@ -1,9 +1,17 @@
 // 工程包只保存在用户选择的文件中。打开时不执行代码。
-function projectEditor(state, apply) {
+function projectEditor(state, quickParams, apply) {
   const $ = id => document.getElementById(id);
   const dlg = $("project-dialog");
   const labels = {target:"目标", measure:"反馈", rate:"速度", cmd_out:"输出",
     ref_power_actual:"功率 W", ref_buffer_energy:"缓冲 J", ref_power_limit:"限功率 W", power_24v_mask:"供电掩码"};
+  let revision = 0;
+  function changed() {
+    revision++;
+    $("project-confirm").checked = false;
+    $("project-error").textContent = "";
+  }
+  dlg.addEventListener("input", e => { if (e.target !== $("project-confirm")) changed(); });
+  dlg.addEventListener("close", changed);
   function mapFields(mapping = {}) {
     const box = $("project-map"), channels = state.header.channels;
     box.replaceChildren();
@@ -26,6 +34,7 @@ function projectEditor(state, apply) {
     });
   }
   function fill(config) {
+    changed();
     $("project-name").value = config.name;
     $("project-model").value = config.model || 1;
     $("project-code").value = config.code;
@@ -38,16 +47,22 @@ function projectEditor(state, apply) {
     [...dlg.querySelectorAll("[data-field]")].map(el => [el.dataset.field, el.value])));
   $("project-edit").onclick = () => {
     if (!state.source) return alert("请先导入日志或选择案例");
+    const known = state.meta.binding_verified === true;
+    $("project-use-pid").classList.toggle("hidden", !!state.meta.project || known);
     fill(state.meta.project || {name:state.header.scene_name || state.meta.title,
-      model:state.header.robot_type, code:$("code-editor").value, params:state.params});
+      model:state.header.robot_type, code:known ? state.code : "",
+      params:known ? state.meta.buggy_params : {kp:0, ki:0, kd:0, kf:0, max_out:null, max_i:0}});
     dlg.showModal();
   };
   $("project-close").onclick = () => dlg.close();
   $("project-file").onchange = async e => {
     const file = e.target.files[0];
     if (!file) return;
+    changed();
+    const request = revision;
     try {
       const text = await file.text();
+      if (request !== revision) return;
       if (/\.mandomproj$/i.test(file.name)) {
         const config = parse(text).config;
         // 旧记录的列序号不能复用到新日志。
@@ -73,25 +88,51 @@ function projectEditor(state, apply) {
     apply(result, doc.view);
     dlg.close();
   }
-  async function callWrap(action, formula = "") {
+  async function callWrap(action, formula = "", onSuccess) {
+    changed();
+    const request = revision;
     try {
       const res = await fetch("/api/wrap_formula", {
         method: "POST", headers: {"Content-Type": "application/json"},
         body: JSON.stringify({action, formula}),
       }).then(r => r.json());
+      if (!dlg.open || request !== revision) return;
       if (!res.ok) throw Error(res.error);
+      changed();
       $("project-code").value = res.code;
+      onSuccess?.();
       $("project-error").textContent = "";
     } catch (err) {
       $("project-error").textContent = err.message;
     }
   }
+  $("project-use-pid").onclick = () => {
+    changed();
+    const fail = msg => { $("project-error").textContent = msg; };
+    const mapping = {};
+    const fields = ["target", "measure", "rate", "cmd"];
+    const channels = fields.map(key => $("qpid-" + key).value);
+    if (channels.includes("") || new Set(channels).size !== 4)
+      return fail("标准 PID 使用速率微分。请在快速 PID 中分别选择目标、反馈、速率和历史输出四个通道。");
+    if ([...document.querySelectorAll(".qpid-params input[type=number]")].some(el =>
+      !el.disabled && (!el.value || !el.validity.valid)) || quickParams().max_out <= 0)
+      return fail("请先在快速 PID 中填写有效参数，工程 max_out 需按实际输出限幅填写正数。");
+    if ($("project-code").value.trim() && !confirm("将替换本窗口中的源码、参数和 PID 通道，继续吗？")) return;
+    dlg.querySelectorAll("[data-field]").forEach(el => { mapping[el.dataset.field] = el.value; });
+    if (state.header.channels.length)
+      channels.forEach((v,i) => { mapping[i === 3 ? "cmd_out" : fields[i]] = Number(v.slice(3)); });
+    const params = quickParams();
+    callWrap("standard_template", "", () => {
+      $("project-params").value = JSON.stringify(params, null, 2);
+      mapFields(mapping);
+    });
+  };
   $("project-tpl-formula").onclick = () => callWrap("simple_template");
   $("project-tpl-std").onclick = () => callWrap("standard_template");
   $("project-wrap-formula").onclick = () => callWrap("wrap", $("project-code").value);
 
   $("project-apply").onclick = async () => {
-    const src = state.source;
+    const src = state.source, request = revision;
     try {
       if (!$("project-confirm").checked) throw Error("请核对通道和基线，确保源码可信后勾选确认。");
       // 如果用户直接粘贴了简洁公式，应用前自动套壳成标准 C99 Mandom_AlgoStep
@@ -101,6 +142,7 @@ function projectEditor(state, apply) {
           method: "POST", headers: {"Content-Type": "application/json"},
           body: JSON.stringify({action: "wrap", formula: codeText}),
         }).then(r => r.json());
+        if (request !== revision || !dlg.open) return;
         if (!w.ok) throw Error(w.error);
         codeText = w.code;
         $("project-code").value = codeText;
@@ -112,7 +154,7 @@ function projectEditor(state, apply) {
       const config = {name:$("project-name").value.trim(), model:Number($("project-model").value), mapping,
         code:codeText, params:JSON.parse($("project-params").value)};
       $("project-apply").disabled = true;
-      await bind({source:src, config}, () => dlg.open && src === state.source);
+      await bind({source:src, config}, () => dlg.open && src === state.source && request === revision);
     } catch (err) { $("project-error").textContent = err.message; }
     finally { $("project-apply").disabled = false; }
   };

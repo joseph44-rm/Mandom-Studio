@@ -295,7 +295,7 @@
     $("btn-run-sim").disabled = blocked || jobs.has("simulate");
     $("btn-run-sim").textContent = jobs.has("simulate") ? "正在编译并推演…" : "运行推演";
     $("btn-verify-replay").disabled = !analysisAvailable("verify_replay") || jobs.has("verify_replay");
-    $("btn-verify-replay").textContent = jobs.has("verify_replay") ? "校验中…" : (state.meta?.numeric_comparison_available ? "仅比对数值" : "自检");
+    $("btn-verify-replay").textContent = jobs.has("verify_replay") ? "校验中…" : (state.meta?.numeric_comparison_available ? "仅比对数值" : state.meta?.project ? "自检基线" : "自检");
     $("btn-exec-sweep").disabled = blocked || jobs.has("sweep") || state.simMode === "shadow";
     for (const id of ["btn-open-sweep", "btn-load-fixed", "btn-load-buggy"]) $(id).disabled = blocked;
     if (state.meta?.project) $("btn-load-buggy").disabled = false;
@@ -332,12 +332,13 @@
     jobs.set(kind, id);
     refreshActions();
     try {
+      const baseline = kind === "verify_replay" && state.meta.project;
       const res = await fetch("/api/" + kind, {
         method: "POST", headers: {"Content-Type": "application/json"},
         body: JSON.stringify({job_id: id, confirm_numeric_only: kind === "verify_replay" && state.meta.numeric_comparison_available,
           sample_id: state.sampleId, mode: state.simMode,
-          fork_index: state.forkIdx, start_index: state.forkIdx, params: state.params,
-          code: $("code-editor").value, use_checkpoint: $("chk-use-checkpoint").checked,
+          fork_index: state.forkIdx, start_index: state.forkIdx, params: baseline ? baseline.params : state.params,
+          code: baseline ? baseline.code : $("code-editor").value, use_checkpoint: $("chk-use-checkpoint").checked,
           scope: $("sel-replay-scope").value}),
       });
       const data = await res.json();
@@ -365,7 +366,19 @@
     applyLoadedDataset(data);
   }
 
-  const openProject = projectEditor(state, (data, view) => {
+  function quickParams() {
+    const pidMode = $("qpid-mode").value;
+    return {
+      kp: Number($("qpid-kp").value || 0),
+      ki: pidMode === "velocity" ? 0 : Number($("qpid-ki").value || 0),
+      kd: Number($("qpid-kd").value || 0),
+      kf: Number($("qpid-kf").value || 0),
+      max_out: Number($("qpid-maxout").value || 0),
+      max_i: pidMode === "velocity" ? 0 : Number($("qpid-maxi").value || 0),
+    };
+  }
+
+  const openProject = projectEditor(state, quickParams, (data, view) => {
     datasetVersion++;
     applyLoadedDataset(data);
     if (view) {
@@ -460,6 +473,10 @@
     // 未绑定的普通 CSV/VOFA+/观测日志默认进入「快速调试」宽屏布局；完整案例/工程进入「深度分析」
     const autoQuick = !data.meta?.project && (data.meta?.is_csv || data.meta?.binding_verified === false);
     setLayoutMode(autoQuick ? "quick" : "full");
+    if (project) {
+      document.querySelector('#scope-tabs [data-view="tracking"]').click();
+      document.querySelector('.itab-btn[data-itab="params"]').click();
+    }
     invalidateAnalysis();
   }
 
@@ -594,14 +611,7 @@
       action,
       pid_mode: pidMode,
       mapping,
-      params: {
-        kp: Number($("qpid-kp").value || 0),
-        ki: pidMode === "velocity" ? 0 : Number($("qpid-ki").value || 0),
-        kd: Number($("qpid-kd").value || 0),
-        kf: Number($("qpid-kf").value || 0),
-        max_out: Number($("qpid-maxout").value || 0),
-        max_i: pidMode === "velocity" ? 0 : Number($("qpid-maxi").value || 0),
-      },
+      params: quickParams(),
     };
     const card = $("qpid-result");
     try {
@@ -700,7 +710,8 @@
     const vc = $("verdict-card");
     vc.className = "verdict-card";
     vc.innerHTML = `<div class="verdict-text">已定位推荐分叉点 <strong>${frameTimeStr(state.forkIdx)}</strong>。可先点击「填入参考参数」或直接修改 C 代码后推演。</div>`;
-    if (state.meta?.project) vc.textContent = state.meta.baseline_passed ? "工程基线已核对，等待推演" : "请先用工程基线自检，至少保留 5 帧。";
+    if (state.appInfo?.compiler?.available === false) vc.textContent = "自检和推演需要 GCC 或 Clang，安装后重启工作台。可先切到「快速调试」查看波形和对比 PID。";
+    else if (state.meta?.project) vc.textContent = state.meta.baseline_passed ? "工程基线已核对，等待推演" : "请先用工程基线自检，至少保留 5 帧。";
     else if (!analysisAvailable()) vc.textContent = state.meta?.binding_warning || "当前可查看波形。运行控制器需要 GCC 或 Clang。";
     $("metrics-grid").innerHTML = "";
   }
@@ -1417,6 +1428,7 @@
       if (state.meta.project) {
         state.meta.baseline_passed = r.baseline_passed;
         refreshActions();
+        if (!state.simResult) resetVerdict();
         $("scene-bug").textContent = r.baseline_passed ? "工程基线数值一致，可离线推演。固件身份未独立核实。" : "基线未通过，请核对记录、起点与参数。";
       }
       const si = r.state_info;
