@@ -207,14 +207,10 @@
                     <button class="tab-btn" data-view="vision">速率与视觉延迟</button>
                     <button class="tab-btn hidden" id="tab-custom-channels" data-view="custom">自定义通道</button>
                   </div>
-                  <div class="legend-inline">
-                    <span class="lg cyan">目标</span>
-                    <span class="lg red">真实</span>
-                    <span class="lg green">推演</span>
-                    <span class="lg gold">分叉点</span>
-                    <button type="button" id="btn-show-3d" class="btn btn-xs btn-secondary show-3d-btn">显示 3D / 推演</button>
-                  </div>
+                  <button type="button" id="btn-show-3d" class="btn btn-xs btn-secondary show-3d-btn">深度分析</button>
+                  <button type="button" id="btn-narrow-3d" class="btn btn-xs btn-secondary" aria-pressed="false">看 3D</button>
                 </div>
+                <div id="scope-legend" aria-label="当前曲线"></div>
                 <div class="scope-tools">
                   <button id="cursor-a" title="在播放头设置 A，也可 Shift + 单击波形">设 A</button>
                   <button id="cursor-b" title="在播放头设置 B，也可 Alt + 单击波形">设 B</button>
@@ -255,7 +251,7 @@
                 <canvas id="canvas-timeline"></canvas>
               </div>
 
-              <div id="event-chips" class="event-chips"></div>
+              <div id="event-chips" class="event-chips" tabindex="0" aria-label="异常事件"></div>
             </section>
           </main>
 

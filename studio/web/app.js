@@ -450,7 +450,6 @@
 
     buildParamSliders();
     renderEventChips();
-    resetQuickPidUI();
     populateQuickPidSelects();
     // 未绑定的普通 CSV/VOFA+/观测日志默认进入「快速调试」宽屏布局；完整案例/工程进入「深度分析」
     const autoQuick = !data.meta?.project && (data.meta?.is_csv || data.meta?.binding_verified === false);
@@ -463,7 +462,9 @@
   function setLayoutMode(mode) {
     state.layoutMode = mode === "quick" ? "quick" : "full";
     const studio = $("page-studio");
-    if (studio) studio.dataset.layout = state.layoutMode;
+    studio.dataset.layout = state.layoutMode;
+    studio.classList.remove("narrow-3d");
+    $("btn-narrow-3d").setAttribute("aria-pressed", "false");
     document.querySelectorAll("#layout-toggle .lt-btn").forEach((b) => {
       b.classList.toggle("active", b.dataset.layout === state.layoutMode);
     });
@@ -626,7 +627,7 @@
         } else if (pos < 0) {
           state.activeCustomCh.push(idx);
         }
-        buildCustomChannelPills(channels);
+        btn.classList.toggle("active", state.activeCustomCh.includes(idx));
         drawScope();
       });
       btn.addEventListener("dblclick", (e) => {
@@ -838,6 +839,11 @@
       btn.addEventListener("click", () => setLayoutMode(btn.dataset.layout));
     });
     $("btn-show-3d").addEventListener("click", () => setLayoutMode("full"));
+    $("btn-narrow-3d").onclick = () => {
+      const shown = $("page-studio").classList.toggle("narrow-3d");
+      $("btn-narrow-3d").setAttribute("aria-pressed", String(shown));
+      renderAll();
+    };
     $("scope-norm").addEventListener("click", () => {
       state.scopeNormalize = !state.scopeNormalize;
       if (state.scopeNormalize) state.scopeStack = false;
@@ -892,6 +898,7 @@
     window.addEventListener("keydown", (e) => {
       if (document.querySelector("dialog[open]") || e.target.tagName === "SELECT") return;
       if (e.target.tagName === "TEXTAREA" || e.target.tagName === "INPUT") return;
+      if (e.target.closest("#event-chips")) return;
       if (e.code === "Space") {
         e.preventDefault();
         state.playing = !state.playing;
@@ -932,10 +939,11 @@
     });
 
     const sc = $("canvas-scope");
+    $("scope-wrap").addEventListener("scroll", hideTip, { passive:true });
     let drag = null;
     function fraction(e) {
       const rect = sc.getBoundingClientRect();
-      return (e.clientX - rect.left - 52) / Math.max(1, rect.width - 68);
+      return (e.clientX - rect.left - scopeLeft) / Math.max(1, rect.width - scopeLeft - scopeRight);
     }
     function hideTip() {
       state.hoverIdx = -1;
@@ -949,6 +957,8 @@
     sc.addEventListener("wheel", e => {
       const x = fraction(e);
       if (!state.frames.length || x < 0 || x > 1 || e.ctrlKey || !e.deltaY) return;
+      const wrap = $("scope-wrap");
+      if (state.scopeStack && wrap.scrollHeight > wrap.clientHeight && !e.shiftKey) return;
       e.preventDefault();
       state.scopeWindow.zoom(x, e.deltaY < 0 ? 0.75 : 4 / 3);
       refreshWindow();
@@ -968,7 +978,7 @@
         if (!drag.moved && Math.abs(dx) < 4) return;
         drag.moved = true;
         sc.classList.add("dragging");
-        drag.view.pan(drag.start - drag.view.start - dx * drag.view.span / Math.max(1, rect.width - 68));
+        drag.view.pan(drag.start - drag.view.start - dx * drag.view.span / Math.max(1, rect.width - scopeLeft - scopeRight));
         refreshWindow();
         return;
       }
@@ -1395,12 +1405,13 @@
   // ==========================================
   function renderEventChips() {
     const box = $("event-chips");
+    box.scrollTop = 0;
     if (!state.events.length) {
       box.innerHTML = `<span class="muted-text">未检测到异常事件标记</span>`;
       return;
     }
     box.innerHTML = "";
-    for (const ev of state.events.slice(0, 18)) {
+    for (const ev of state.events) {
       const el = document.createElement("button");
       el.className = "event-chip" + (ev.kind === "trigger" ? " trigger" : "");
       el.textContent = `${(ev.t_ms / 1000).toFixed(2)}s ${ev.label}`;
@@ -1715,7 +1726,7 @@
     const key = state.scopeView + ":" + state.activeCustomCh.join(",");
     const qpid = state.quickPidResult;
     if (scopeCache?.frames !== state.frames || scopeCache.key !== key || scopeCache.sim !== state.simResult || scopeCache.qpid !== qpid) {
-      scopeCache = { frames: state.frames, sim: state.simResult, qpid, key, series: buildScopeSeries() };
+      scopeCache = { frames: state.frames, sim: state.simResult, qpid, key, series: buildScopeSeries().filter(s => s.data.some(Number.isFinite)) };
     }
     return scopeCache.series;
   }
@@ -1730,13 +1741,13 @@
         if (!ch) continue;
         list.push({
           name: `${ch.name}${ch.unit ? `(${ch.unit})` : ""}`,
-          color: ch.color,
+          color: ch.color, custom: true,
           data: f.map((x) => x.ch?.[ci]),
           lw: 1.8,
         });
       }
       if (s) {
-        list.push({ name: "平行宇宙主反馈", color: "#e4e4e7", data: s.measure, dash: [5, 3], lw: 1.8 });
+        list.push({ name: "推演反馈", color: "#52b086", data: s.measure, dash: [5, 3], lw: 1.8 });
       }
       if (state.quickPidResult) {
         list.push({ name: "快速 PID 输出", color: "#e4e4e7", data: state.quickPidResult.series.cmd_out, dash: [4, 3], lw: 1.6 });
@@ -1754,6 +1765,7 @@
     if (state.scopeView === "output") {
       const list = [
         { name: "真实输出", color: "#d46a6a", data: f.map((x) => x.cmd_out) },
+        { name: "P 项", color: "#629ed4", data: f.map((x) => x.p), dash: [5, 2] },
         { name: "I 项", color: "#9b8bc9", data: f.map((x) => x.i), dash: [3, 3] },
         { name: "D 项", color: "#d48d59", data: f.map((x) => x.d), dash: [2, 2] },
       ];
@@ -1780,7 +1792,7 @@
 
   function showMeasurement(series) {
     const view = state.scopeWindow;
-    const channel = series[["tracking", "power"].includes(state.scopeView) ? 1 : 0];
+    const channel = series.find(s => s.name === "真实历史" || s.name === "真实功率(W)") || series[0];
     const m = view.measure(channel?.data);
     const label = i => i == null ? "—" : +state.axis.times[i].toFixed(3) + " ms";
     const text = [];
@@ -1789,9 +1801,27 @@
       text.push("Δt " + +m.dt.toFixed(3) + " ms");
       if (m.hz != null) text.push("1/Δt " + +m.hz.toPrecision(5) + " Hz");
       if (channel) text.push(channel.name + " Δ(B−A) " + (m.dy == null ? "缺测" : +m.dy.toPrecision(5)));
-    } else text.push("滚轮缩放 · 拖动平移 · Shift / Alt + 单击设 A / B");
+    } else text.push(state.scopeStack && $("scope-wrap").scrollHeight > $("scope-wrap").clientHeight ? "滚轮换轨 · Shift + 滚轮缩放" : "滚轮缩放 · 拖动平移 · Shift / Alt + 单击设 A / B");
     const output = $("scope-reading");
     output.textContent = output.title = text.join("  ·  ");
+  }
+
+  const scopeLeft = 56, scopeRight = 16;
+  let legendSeries;
+  function updateScopeLegend(series) {
+    if (legendSeries === series) return;
+    legendSeries = series;
+    const legend = $("scope-legend");
+    legend.replaceChildren();
+    // 自定义原始通道已有彩色选择按钮，图例只补充叠加曲线。
+    for (const s of [...series, {name:"分叉点", color:"#c9a24b", dash:[4,4]}]) {
+      if (s.custom) continue;
+      const item = document.createElement("span");
+      item.textContent = s.name;
+      item.style.setProperty("--line-color", s.color);
+      item.classList.toggle("dashed", !!s.dash);
+      legend.append(item);
+    }
   }
 
   function drawScope() {
@@ -1799,10 +1829,11 @@
     const scopeCanvas = $("canvas-scope");
     const wrap = $("scope-wrap");
     const series = getScopeSeries();
+    updateScopeLegend(series);
     // 32 通道分轨时自动撑高画布并启用纵向滚动，杜绝刻度重叠与底部通道被裁切
-    const padL = 56, padR = 16, padT = 14, padB = 24;
+    const padL = scopeLeft, padR = scopeRight, padT = 14, padB = 24;
     const laneGap = 4;
-    const minLaneH = 30;
+    const minLaneH = 38;
     const wrapH = wrap ? Math.max(120, Math.floor(wrap.clientHeight)) : 320;
     if (state.scopeStack && series.length > 0) {
       const neededH = padT + padB + series.length * minLaneH + (series.length - 1) * laneGap;
@@ -2010,7 +2041,10 @@
     }
     const series = getScopeSeries();
     const lines = ["<strong>t = " + state.frames[idx].t.toFixed(3) + " ms</strong>"];
-    for (const s of series) {
+    const pitch = ($("canvas-scope").clientHeight - 34) / Math.max(1, series.length);
+    const lane = Math.max(0, Math.floor((my - 14) / pitch));
+    const visible = state.scopeStack ? series.slice(lane, lane + 1) : series;
+    for (const s of visible) {
       lines.push(`<span style="color:${s.color}">■</span> ${escaped(s.name)}: ${Number.isFinite(s.data[idx]) ? +s.data[idx].toPrecision(6) : "未记录"}`);
     }
     tip.innerHTML = lines.join("<br />");

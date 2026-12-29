@@ -1,0 +1,73 @@
+// Run from the repo root. Only the browser test needs Playwright.
+const { chromium } = require("playwright");
+const { spawn } = require("node:child_process");
+const assert = require("node:assert/strict");
+const { once } = require("node:events");
+
+async function main() {
+  const server = spawn(process.env.MS_PY || "python3", ["-u", "-c",
+    'import sys;sys.path.insert(0,"studio");import server;s=server.create_server(port=0);print(s.server_address[1]);s.serve_forever()'
+  ], { windowsHide:true, stdio:["ignore", "pipe", "inherit"] });
+  let browser;
+  try {
+    const port = parseInt(await Promise.race([
+      once(server.stdout, "data").then(([chunk]) => chunk.toString()),
+      once(server, "exit").then(() => { throw Error("server exited"); }),
+    ]), 10);
+    browser = await chromium.launch({ channel: process.env.BROWSER_CHANNEL, headless:true });
+    const p = await browser.newPage({ viewport:{width:1440, height:900} });
+    const errors = [];
+    p.on("pageerror", e => { errors.push(e.message); console.error(e); });
+    p.on("dialog", async d => { errors.push(d.message()); await d.dismiss(); });
+    p.setDefaultTimeout(10000);
+    await p.goto("http://127.0.0.1:" + port);
+    await p.click("#btn-enter-studio");
+    await p.waitForSelector("#scope-legend span");
+    await p.click('#scope-tabs [data-view="output"]');
+    assert.match(await p.innerText("#scope-legend"), /真实输出.*P 项.*I 项.*D 项/s);
+    const fits = id => p.locator(id).evaluate(e => e.scrollWidth <= e.clientWidth + 1);
+    assert(await fits("#event-chips"));
+    for (const width of [1024, 768]) {
+      await p.setViewportSize({width, height:768});
+      assert(await fits(".workspace"));
+      assert(!await p.locator(".panel-3d").isVisible());
+      await p.click("#btn-narrow-3d");
+      assert(await p.locator(".panel-3d").isVisible());
+      await p.click("#btn-narrow-3d");
+    }
+    await p.setViewportSize({width:1366, height:768});
+    const columns = ["target", "measure", "gyro", "out", ...Array.from({length:28}, (_,i) => "C"+i)];
+    async function openCSV(name, timed = true) {
+      const rows = [columns, ...Array.from({length:80}, (_,i) => columns.map((_,j) => i+j))];
+      const csv = rows.map((row,i) => (timed ? (i ? (i-1)*1000 : "t_us") + "," : "") + row.join(",")).join("\n");
+      await p.setInputFiles("#file-input", {name, mimeType:"text/csv", buffer:Buffer.from(csv)});
+      if (!timed) await p.fill("#csv-hz","1000");
+      await p.click('#csv-dialog button[value="ok"]');
+      await p.waitForFunction(n => document.getElementById("scene-title").textContent.includes(n), name);
+    }
+    await openCSV("test.csv");
+    assert.equal(await p.getAttribute("#page-studio","data-layout"), "quick");
+    assert.equal(await p.inputValue("#qpid-cmd"), "ch:3");
+    await p.click("#scope-stack");
+    const wrap = p.locator("#scope-wrap");
+    await p.waitForFunction(() => document.querySelector("#canvas-scope").clientHeight > 1000);
+    await wrap.hover();
+    await p.mouse.wheel(0, 1600);
+    await p.waitForFunction(() => document.getElementById("scope-wrap").scrollTop > 0);
+    assert(await wrap.evaluate(e => e.scrollHeight >= 32 * 38));
+    await p.click("#scope-stack");
+    await p.click("#btn-qpid-run");
+    await p.waitForSelector("#btn-qpid-clear:visible");
+    assert.match(await p.innerText("#scope-legend"), /快速 PID 输出/);
+    await p.click("#btn-qpid-clear");
+    assert.doesNotMatch(await p.innerText("#scope-legend"), /快速 PID 输出/);
+    await p.click('#layout-toggle [data-layout="full"]');
+    assert(await p.locator(".panel-3d").isVisible());
+    assert.deepEqual(errors, []);
+    console.log("PASS workbench");
+  } finally {
+    if (browser) await browser.close();
+    server.kill();
+  }
+}
+main().catch(e => { console.error(e); process.exitCode = 1; });
