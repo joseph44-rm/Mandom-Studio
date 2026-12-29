@@ -388,7 +388,7 @@
     };
   }
 
-  const openProject = projectEditor(state, quickParams, currentTrial, (data, view) => {
+  const openProject = projectEditor(state, quickParams, currentTrial, (data, view, quick) => {
     datasetVersion++;
     applyLoadedDataset(data);
     if (view) {
@@ -412,6 +412,10 @@
         state.playIdx = state.forkIdx = view.fork;
         state.playTime = state.axis.times[view.fork];
       }
+      if (Number.isInteger(view.position) && view.position >= 0 && view.position < state.frames.length) {
+        state.playIdx = view.position;
+        state.playTime = state.axis.times[view.position];
+      }
       if (state.header.is_v2 && Array.isArray(view.channels)) {
         const active = state.activeCustomCh.filter(i => view.channels.includes(i));
         if (active.length) state.activeCustomCh = active;
@@ -420,10 +424,23 @@
       [...document.querySelectorAll("#scope-tabs .tab-btn")].find(b => b.dataset.view === view.tab && !b.classList.contains("hidden"))?.click();
       invalidateAnalysis();
     }
+    if (quick) {
+      const {pid, note} = quick;
+      setLayoutMode("quick");
+      $("quick-note").value = note;
+      $("qpid-mode").value = pid.mode;
+      ["target","measure","rate","cmd"].forEach((k,i) => { $("qpid-" + k).value = pid.mapping[i]; });
+      ["kp","ki","kd","kf","maxout","maxi"].forEach((k,i) => { $("qpid-" + k).value = pid.values[i]; });
+      syncQuickPidMode();
+      syncGainRanges();
+      $("scene-bug").textContent = "快速记录 · " + (note || "已恢复通道和参数，不含工程基线。");
+    }
     switchPage("studio");
+    if (quick?.pid.compared === true) runQuickPid();
   });
 
   function applyLoadedDataset(data) {
+    $("quick-note").value = "";
     state.savedTrial = null;
     $("btn-load-trial").classList.add("hidden");
     state.source = data.source;
@@ -1421,7 +1438,7 @@
       if (!data.ok) throw Error(data.error);
       const {forkIdx, playIdx, scopeWindow, scopeView, activeCustomCh, layoutMode, params, savedTrial} = state;
       const code = $("code-editor").value;
-      const fields = [...document.querySelectorAll(".qpid-grid select,.qpid-params input[type=number]")].map(el => [el.id,el.value]);
+      const fields = [...document.querySelectorAll(".qpid-grid select,.qpid-params input[type=number],#quick-note")].map(el => [el.id,el.value]);
       invalidateAnalysis();
       applyLoadedDataset(data);
       state.params = params;

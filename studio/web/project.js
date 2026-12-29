@@ -64,7 +64,7 @@ function projectEditor(state, quickParams, currentTrial, apply) {
       const text = await file.text();
       if (request !== revision) return;
       if (/\.mandomproj$/i.test(file.name)) {
-        const config = parse(text).config;
+        const config = parseProject(JSON.parse(text)).config;
         // 旧记录的列序号不能复用到新日志。
         fill({...config, mapping:{}});
       } else if (/\.json$/i.test(file.name)) {
@@ -74,8 +74,8 @@ function projectEditor(state, quickParams, currentTrial, apply) {
     } catch (err) { $("project-error").textContent = err.message; }
     e.target.value = "";
   };
-  function parse(text) {
-    const doc = JSON.parse(text);
+  function parseProject(doc) {
+    if (doc.format === "mandomquick/1") throw Error("快速记录没有 C 基线，请从「打开日志 / 工程」载入。");
     if (doc.format !== "mandomproj/1" || !doc.config || !doc.source || !doc.project_hash)
       throw Error("无法识别工程格式或缺少日志与指纹");
     return doc;
@@ -158,28 +158,75 @@ function projectEditor(state, quickParams, currentTrial, apply) {
     } catch (err) { $("project-error").textContent = err.message; }
     finally { $("project-apply").disabled = false; }
   };
-  $("project-save").onclick = () => {
-    const config = state.meta.project;
-    const {start, span, a:cursorA, b:cursorB} = state.scopeWindow;
-    const view = {fork:state.forkIdx, mode:state.simMode, checkpoint:$("chk-use-checkpoint").checked,
-      scope:$("sel-replay-scope").value, tab:state.scopeView, channels:state.activeCustomCh, window:{start, span, a:cursorA, b:cursorB}};
-    // 草稿不参与基线指纹，也不在打开工程时自动应用。
-    view.trial = currentTrial() || state.savedTrial || undefined;
-    const data = {format:"mandomproj/1", source:state.source, config, project_hash:state.meta.project_hash, view};
+  function snapshotView() {
+    const {start, span, a, b} = state.scopeWindow;
+    return {fork:state.forkIdx, position:state.playIdx, mode:state.simMode, checkpoint:$("chk-use-checkpoint").checked,
+      scope:$("sel-replay-scope").value, tab:state.scopeView, channels:state.activeCustomCh, window:{start, span, a, b}};
+  }
+  function download(name, data) {
     const url = URL.createObjectURL(new Blob([JSON.stringify(data)], {type:"application/json"}));
     const a = document.createElement("a");
     a.href = url;
-    a.download = config.name + ".mandomproj";
+    a.download = name + ".mandomproj";
     a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+  $("project-save").onclick = () => {
+    const config = state.meta.project;
+    const view = snapshotView();
+    // 草稿不参与基线指纹，也不在打开工程时自动应用。
+    view.trial = currentTrial() || state.savedTrial || undefined;
+    download(config.name, {format:"mandomproj/1", source:state.source, config, project_hash:state.meta.project_hash, view});
     if (view.trial) {
       state.savedTrial = view.trial;
       $("btn-load-trial").classList.remove("hidden");
     }
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
+
+  const roles = ["target","measure","rate","cmd"];
+  const gains = ["kp","ki","kd","kf","maxout","maxi"];
+  $("quick-save").onclick = () => {
+    if (!state.source) return alert("请先打开日志。");
+    const fields = gains.map(key => $("qpid-" + key));
+    const invalid = fields.find(el => !el.disabled && (!el.value || !el.validity.valid));
+    if (invalid) {
+      invalid.focus();
+      return alert("请先填写有效的 PID 数值，限幅不能为负数。");
+    }
+    const pid = {mode:$("qpid-mode").value, mapping:roles.map(key => $("qpid-" + key).value),
+      values:fields.map(el => el.disabled ? 0 : el.valueAsNumber), compared:!!state.quickPidResult};
+    const name = state.source.filename.replace(/\.[^.]+$/, "");
+    download(name + "-快速记录", {format:"mandomquick/1", source:state.source, pid,
+      note:$("quick-note").value, view:snapshotView()});
+  };
+
+  async function openQuick(doc, valid) {
+    const {source, pid, view, note} = doc;
+    if (!source?.sha256 || typeof source.filename !== "string" || !view || typeof note !== "string" ||
+        note.length > 200 || !["position","velocity"].includes(pid?.mode) ||
+        !Array.isArray(pid.mapping) || pid.mapping.length !== roles.length ||
+        !Array.isArray(pid.values) || pid.values.length !== gains.length ||
+        !pid.values.every((v,i) => Number.isFinite(v) && (i < 4 || v >= 0))) throw Error("快速记录格式或参数无效");
+    // 与普通日志导入共用只读解析路径，不提交工程配置或执行源码。
+    const data = await fetch("/api/upload", {method:"POST", headers:{"Content-Type":"application/json"},
+      body:JSON.stringify(source)}).then(r => r.json());
+    if (!valid()) return;
+    if (!data.ok) throw Error(data.error);
+    if (data.source.sha256 !== source.sha256) throw Error("快速记录的原始日志指纹不一致");
+    const channels = data.header.channels || [];
+    const choices = channels.length ? channels.map((_,i) => "ch:" + i) : ["target","measure","rate","cmd_out"];
+    if (!pid.mapping.every((v,i) => choices.includes(v) || (i >= 2 && v === "")))
+      throw Error("快速记录的通道与日志不匹配");
+    apply(data, {...view, trial:null}, {pid,note});
+  }
+
   return async (file, valid) => {
-    const doc = parse(await file.text());
-    if (valid() && confirm("工程包含本地 C 源码。仅打开可信工程。打开后需手动自检，是否继续？"))
+    const text = await file.text();
+    if (!valid()) return;
+    const doc = JSON.parse(text);
+    if (doc.format === "mandomquick/1") return openQuick(doc, valid);
+    parseProject(doc);
+    if (confirm("工程包含本地 C 源码。仅打开可信工程。打开后需手动自检，是否继续？"))
       await bind(doc, valid);
   };
 }

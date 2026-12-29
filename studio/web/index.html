@@ -79,7 +79,7 @@
           </label>
 
           <button id="project-edit" class="btn btn-secondary">绑定工程</button>
-          <button id="project-save" class="btn btn-green-outline hidden" title="保存日志、基线、视图和深度分析的试调草稿。快速 PID 请单独导出 CSV">保存工程</button>
+          <button id="project-save" class="btn btn-green-outline hidden" title="保存日志、基线、视图和深度分析的试调草稿。快速 PID 请点保存快速记录">保存工程</button>
           <div class="layout-toggle" id="layout-toggle" title="切换工作台布局">
             <button type="button" class="lt-btn" data-layout="quick">快速调试</button>
             <button type="button" class="lt-btn active" data-layout="full">深度分析</button>
@@ -342,6 +342,10 @@
                   <button id="btn-qpid-peak" class="btn btn-xs btn-secondary">定位最大误差</button>
                   <button id="btn-qpid-export" class="btn btn-xs btn-secondary" title="导出历史输入、实测与试算输出、差值和本次参数">导出 CSV</button>
                   <button id="btn-qpid-clear" class="btn btn-xs btn-secondary">清除</button>
+                </div>
+                <div class="quick-actions" id="quick-share">
+                  <input id="quick-note" class="ctrl-input" maxlength="200" placeholder="试验备注（可选）" aria-label="试验备注">
+                  <button type="button" id="quick-save" class="btn btn-xs btn-green-outline" title="包含原始日志、备注、快速 PID 和波形视图，不含 C 代码或深度工程基线">保存快速记录</button>
                 </div>
                 <div id="qpid-result" class="verdict-card">选择通道并点击「计算输出对比」，结果会直接叠画在示波器上。</div>
               </div>

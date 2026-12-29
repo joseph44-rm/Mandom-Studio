@@ -1754,3 +1754,6 @@ html, body {
 #cap-values .cap-stat .k { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #cap-budget:empty { display: none; }
 #cap-budget.over, #cap-live-hint.over { color: var(--gold); }
+
+#quick-note { flex: 1; min-width: 0; height: 26px; }
+#quick-save { flex: none; }
