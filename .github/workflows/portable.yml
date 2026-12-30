@@ -31,6 +31,8 @@ jobs:
           $env:COMPILER_PATH = "Z:\bad"
           .\启动工作台.bat --check
           if ($LASTEXITCODE) { throw "Startup failed" }
+          .\检查运行环境.bat --no-pause
+          if ($LASTEXITCODE) { throw "Bundled dependency check failed" }
           .\runtime\python.exe $test
           if ($LASTEXITCODE) { throw "Portable analysis failed" }
       # Actions 会将目录自动压成 ZIP。另行解压干净副本，排除测试生成的状态和编译产物。

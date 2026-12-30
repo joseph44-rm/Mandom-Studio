@@ -26,14 +26,25 @@ void Mandom_AlgoStep(const MandomAlgoInput_t *in, MandomAlgoState_t *state,
         raise RuntimeError(report["verdict"])
 
 
-def main(check):
+def main(check, portable=False):
     print("Python", sys.version.split()[0], sys.executable)
     print("pyserial", "已就绪" if server.HAS_PYSERIAL else "未安装，仅串口录制需要")
+    if portable:
+        root = Path(__file__).resolve().parents[1]
+        if Path(sys.executable) != root / "runtime/python.exe" or not server.HAS_PYSERIAL:
+            print("包内 Python 或串口库不可用。")
+            return 1
+        for name in ("runtime/gcc/bin/gcc.exe", "runtime/gcc/bin/ld.exe", "runtime/gcc/bin/as.exe",
+                     "studio/web/index.html", "sdk/c/mandom_algo_api.h", "samples/gimbal_crash_sample.mandom",
+                     "启动工作台.bat"):
+            if not (root / name).is_file():
+                print("缺少文件", name)
+                return 1
     compiler = get_compiler_info()
     print("内置 GCC" if compiler.get("bundled") else "本机编译器", compiler["version"])
     if compiler["available"]:
         print(compiler["path"])
-    if (BUNDLED_CC.parent.parent.exists() and not compiler.get("bundled")):
+    if (portable or BUNDLED_CC.parent.parent.exists()) and not compiler.get("bundled"):
         print("内置 GCC 不完整或无法启动，请重新完整解压便携包。")
         if check:
             return 1
@@ -50,4 +61,4 @@ def main(check):
 
 
 if __name__ == "__main__":
-    sys.exit(main("--check" in sys.argv))
+    sys.exit(main("--check" in sys.argv, "--portable" in sys.argv))

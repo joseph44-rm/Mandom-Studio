@@ -139,8 +139,10 @@ def write_bundle(out, files, python, serial, compiler):
             out.writestr(runtime + name, src.extractfile(item).read())
     if compiler is not None:
         add_gcc(out, runtime, compiler)
+        script = (ROOT / "tools/check_portable.bat").read_bytes()
+        out.writestr(prefix + "检查运行环境.bat", script.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
     compiler_note = ("轻量版的深度分析另需电脑上的 GCC 或 Clang。" if compiler is None else
-                     "完整版内置 GCC 16.2.0，可直接自检、推演和批量扫描。源码与许可见 runtime/gcc/SOURCES.txt。")
+                     "完整版内置 GCC 16.2.0。遇到启动或编译问题可双击「检查运行环境.bat」。源码与许可见 runtime/gcc/SOURCES.txt。")
     out.writestr(prefix + "先读我.txt", (
         "请先完整解压到可写的文件夹，再双击「启动工作台.bat」。请保留命令行窗口。\r\n"
         "首次体验可点「打开 200 Hz 练习日志」。看波形、快速 PID、串口录制无需安装依赖。\r\n"
