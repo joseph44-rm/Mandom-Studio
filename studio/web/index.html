@@ -803,7 +803,14 @@
     <details><summary>查看公式可用变量</summary><small>可用变量：<code>dt target measure rate</code> · 参数 <code>kp ki kd kf max_out max_i aux[0..7]</code> · 状态 <code>integral prev_err last_out mem[0..7]</code> · 输出 <code>out p i d</code> · <code>clamp(x,限幅)</code>
     </small></details>
     <div class="work-grid"><label>基线源码（极简公式或 Mandom_AlgoStep）<textarea spellcheck="false" id="project-code" placeholder="粘贴采集时的源码，或选择上方模板"></textarea></label>
-      <label>基线参数 · JSON<textarea spellcheck="false" id="project-params"></textarea></label></div>
+      <div class="baseline-params">
+        <div class="baseline-head">采集时的基线参数
+          <button type="button" class="btn btn-xs btn-secondary" id="toggle-param-json" aria-pressed="false">编辑 JSON</button>
+        </div>
+        <div id="baseline-fields"></div>
+        <textarea hidden spellcheck="false" id="project-params" aria-label="基线参数 JSON"></textarea>
+        <small id="baseline-help"></small>
+      </div></div>
     <label><input type="checkbox" id="project-confirm"> 我已核对通道、单位及算法参数，信任这份源码</label>
     <footer><span id="project-error" role="alert"></span><button class="btn btn-run-gold" id="project-apply">应用基线</button></footer>
   </dialog>

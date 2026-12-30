@@ -33,12 +33,75 @@ function projectEditor(state, quickParams, currentTrial, apply) {
       box.append(label);
     });
   }
+  const paramLabels = {kp:"比例 Kp", ki:"积分 Ki", kd:"微分 Kd", kf:"前馈 Kf",
+    max_out:"输出限幅 max_out", max_i:"积分限幅 max_i"};
+  const raw = $("project-params");
+  function readParams() {
+    let params;
+    try { params = JSON.parse(raw.value); }
+    catch { throw Error("参数 JSON 格式有误，请检查引号、逗号和括号。"); }
+    if (!params || typeof params !== "object" || Array.isArray(params))
+      throw Error("参数应为包含 kp、ki 等字段的 JSON 对象。");
+    return params;
+  }
+  for (const [key, title] of Object.entries(paramLabels)) {
+    const label = document.createElement("label");
+    const input = document.createElement("input");
+    label.textContent = title;
+    input.id = "baseline-" + key;
+    input.className = "ctrl-input";
+    input.type = "number";
+    input.step = "any";
+    input.required = true;
+    if (key.startsWith("max_")) input.min = "0";
+    input.oninput = () => {
+      const params = readParams();
+      params[key] = Number.isFinite(input.valueAsNumber) ? input.valueAsNumber : null;
+      raw.value = JSON.stringify(params, null, 2);
+    };
+    label.append(input);
+    $("baseline-fields").append(label);
+  }
+  function showParams(asJson) {
+    const params = readParams();
+    for (const key of Object.keys(paramLabels))
+      $("baseline-" + key).value = Number.isFinite(params[key]) ? params[key] : "";
+    raw.hidden = !asJson;
+    $("baseline-fields").hidden = asJson;
+    $("toggle-param-json").textContent = asJson ? "返回数值框" : "编辑 JSON";
+    $("toggle-param-json").setAttribute("aria-pressed", String(asJson));
+    $("baseline-help").textContent = asJson ? "可在 JSON 中填写扩展参数 aux，最多 8 项。" :
+      "输出限幅须大于 0，积分限幅可填 0。" + (params.aux?.length ? "已保留 aux，请在 JSON 中核对。" : "");
+  }
+  function fillParams(params) {
+    if (!params || typeof params !== "object" || Array.isArray(params))
+      throw Error("参数文件应为 JSON 对象。");
+    raw.value = JSON.stringify(params, null, 2);
+    showParams(false);
+  }
+  $("toggle-param-json").onclick = () => {
+    try { showParams(raw.hidden); $("project-error").textContent = ""; }
+    catch (err) { $("project-error").textContent = err.message; raw.focus(); }
+  };
+  function checkedParams() {
+    const params = readParams();
+    for (const [key, title] of Object.entries(paramLabels)) {
+      const value = params[key];
+      if (!Number.isFinite(value) || (key === "max_out" && value <= 0) || (key === "max_i" && value < 0)) {
+        (raw.hidden ? $("baseline-" + key) : raw).focus();
+        throw Error(title + (key === "max_out" ? " 必须大于 0。" :
+          key === "max_i" ? " 须为非负数。" : " 请输入有效数值。"));
+      }
+    }
+    return params;
+  }
+
   function fill(config) {
     changed();
     $("project-name").value = config.name;
     $("project-model").value = config.model || 1;
     $("project-code").value = config.code;
-    $("project-params").value = JSON.stringify(config.params, null, 2);
+    fillParams(config.params);
     $("project-confirm").checked = false;
     $("project-error").textContent = "";
     mapFields(config.mapping);
@@ -68,7 +131,7 @@ function projectEditor(state, quickParams, currentTrial, apply) {
         // 旧记录的列序号不能复用到新日志。
         fill({...config, mapping:{}});
       } else if (/\.json$/i.test(file.name)) {
-        $("project-params").value = JSON.stringify(JSON.parse(text), null, 2);
+        fillParams(JSON.parse(text));
       } else $("project-code").value = text;
       $("project-confirm").checked = false;
     } catch (err) { $("project-error").textContent = err.message; }
@@ -123,7 +186,7 @@ function projectEditor(state, quickParams, currentTrial, apply) {
       channels.forEach((v,i) => { mapping[i === 3 ? "cmd_out" : fields[i]] = Number(v.slice(3)); });
     const params = quickParams();
     callWrap("standard_template", "", () => {
-      $("project-params").value = JSON.stringify(params, null, 2);
+      fillParams(params);
       mapFields(mapping);
     });
   };
@@ -135,6 +198,7 @@ function projectEditor(state, quickParams, currentTrial, apply) {
     const src = state.source, request = revision;
     try {
       if (!$("project-confirm").checked) throw Error("请核对通道和基线，确保源码可信后勾选确认。");
+      const params = checkedParams();
       // 如果用户直接粘贴了简洁公式，应用前自动套壳成标准 C99 Mandom_AlgoStep
       let codeText = $("project-code").value;
       if (codeText.trim() && !codeText.includes("Mandom_AlgoStep")) {
@@ -152,7 +216,7 @@ function projectEditor(state, quickParams, currentTrial, apply) {
         if (el.value !== "") mapping[el.dataset.field] = Number(el.value);
       }
       const config = {name:$("project-name").value.trim(), model:Number($("project-model").value), mapping,
-        code:codeText, params:JSON.parse($("project-params").value)};
+        code:codeText, params};
       $("project-apply").disabled = true;
       await bind({source:src, config, view:projectView()}, () => dlg.open && src === state.source && request === revision);
     } catch (err) { $("project-error").textContent = err.message; }
