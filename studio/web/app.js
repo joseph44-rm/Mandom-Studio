@@ -1517,6 +1517,11 @@
     }
   }
 
+  // 只记住当前会话里由用户确认过的原始列布局。无表头时无法判断含义，必须人工确认顺序。
+  const pidChannels = ["target", "measure", "rate", "cmd"];
+  function csvShape(info, header) {
+    return header ? JSON.stringify(info.first.map(v => v.trim())) : "columns:" + info.first.length;
+  }
   async function csvSettings(b64, version, upload) {
     const info = await fetch("/api/csv/preview", {method:"POST", headers:{"Content-Type":"application/json"},
       body:JSON.stringify({content_b64:b64})}).then(r => r.json());
@@ -1575,6 +1580,29 @@
     unit.value = info.unit;
     hz.value = "";
     time.onchange();
+    const reuse = $("csv-reuse"), previous = state.source?.csv_options;
+    const compatible = previous && state.csvLayout?.sha === state.source.sha256 &&
+      info.header === previous.header && state.csvLayout.shape === csvShape(info, info.header);
+    $("csv-reuse-row").hidden = !compatible;
+    reuse.checked = reuse.disabled = false;
+    const mapping = pidChannels.map(k => $("qpid-" + k).value);
+    if (compatible) {
+      const clock = previous.time === null || previous.fixed ? previous.hz + " Hz" :
+        "第 " + (previous.time + 1) + " 列时间戳 (" + previous.unit + ")";
+      $("csv-reuse-label").textContent = (info.header ? "表头相同" : "无表头，请先确认列顺序相同") +
+        " · 沿用 " + state.source.filename + " 的 " + clock + "、通道名和快速 PID 通道选择，不带入增益或基线。";
+    }
+    reuse.onchange = () => {
+      const use = reuse.checked && compatible;
+      head.checked = use ? previous.header : info.header;
+      head.onchange();
+      time.value = (use ? previous.time : info.time) ?? "";
+      fixed.checked = use && previous.fixed;
+      unit.value = use ? previous.unit : info.unit;
+      hz.value = use && previous.hz ? previous.hz : "";
+      head.disabled = time.disabled = use;
+      update();
+    };
     submit.disabled = false;
     let result;
     $("csv-cancel").onclick = () => dialog.close();
@@ -1585,18 +1613,20 @@
         hz:hz.disabled ? 0 : Number(hz.value), header:head.checked, fixed:time.value !== "" && fixed.checked};
       submit.disabled = true;
       error.textContent = "校验整份日志中…";
-      for (const el of [head, time, fixed, hz, unit]) el.disabled = true;
+      const use = compatible && reuse.checked;
+      for (const el of [head, time, fixed, hz, unit, reuse]) el.disabled = true;
       try {
-        const data = await upload(options);
+        const data = await upload(options, use ? state.source.aliases : undefined);
         if (!dialog.open || version !== datasetVersion) return;
         if (!data.ok) throw Error(data.error);
-        result = data;
+        result = {...data, csvShape:csvShape(info, options.header), pidMapping:use ? mapping : null};
         dialog.close();
       } catch (err) {
         if (version === datasetVersion && dialog.open) error.textContent = err.message;
       } finally {
         if (version === datasetVersion) {
-          head.disabled = time.disabled = fixed.disabled = submit.disabled = false;
+          head.disabled = time.disabled = !!use;
+          reuse.disabled = fixed.disabled = submit.disabled = false;
           hz.disabled = $("csv-hz-wrap").hidden;
           unit.disabled = $("csv-unit-wrap").hidden;
         }
@@ -1629,10 +1659,10 @@
     let binary = "";
     for (let i = 0; i < bytes.length; i += 32768) binary += String.fromCharCode(...bytes.subarray(i,i+32768));
     const b64 = btoa(binary);
-    const upload = csv_options => fetch("/api/upload", {
+    const upload = (csv_options, aliases) => fetch("/api/upload", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ filename: file.name, content_b64: b64, csv_options }),
+      body: JSON.stringify({ filename: file.name, content_b64: b64, csv_options, aliases }),
     }).then(r => r.json());
     const data = !demoOptions && /\.(csv|tsv)$/i.test(file.name)
       ? await csvSettings(b64, version, upload) : await upload(demoOptions);
@@ -1643,6 +1673,11 @@
     }
     if (!allowReplacement()) return;
     applyLoadedDataset(data);
+    if (data.csvShape) state.csvLayout = {sha:data.source.sha256, shape:data.csvShape};
+    if (data.pidMapping) {
+      pidChannels.forEach((k, i) => { $("qpid-" + k).value = data.pidMapping[i]; });
+      $("scene-bug").textContent = "已沿用时间和通道设置。请核对列顺序，重新估算或填写 PID 参数。";
+    }
     if (demoOptions) $("scene-bug").textContent = "模拟练习 · 先估算初值，再计算输出对比。预期 Kp = 2、Ki = 0、Kd = 0.1。";
     switchPage("studio");
   }

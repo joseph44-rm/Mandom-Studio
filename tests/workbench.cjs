@@ -151,6 +151,37 @@ async function main() {
     await p.fill("#log-hz", "500");
     await p.click("#log-apply");
     await p.waitForFunction(() => document.querySelector("#log-settings").textContent.includes("500 Hz"));
+    // 同一辆车连续导入无表头日志。不同布局禁用复用，选择复用时不继承参数或代码。
+    async function bare(name, csv) {
+      await p.setInputFiles("#file-input", {name, mimeType:"text/csv", buffer:Buffer.from(csv)});
+      await p.waitForSelector("#csv-dialog[open]");
+    }
+    await bare("A.csv", "1,2,3,4\n2,3,4,5");
+    assert(!await p.isVisible("#csv-reuse"));
+    await p.fill("#csv-hz","500");
+    await p.click('#csv-dialog button[value="ok"]');
+    await p.waitForFunction(() => document.querySelector("#scene-title").textContent.includes("A.csv"));
+    await p.click("#log-settings");
+    await p.locator("#log-names input").first().fill("目标角");
+    await p.click("#log-apply");
+    await p.waitForSelector("#log-dialog:not([open])", {state:"attached"});
+    await p.selectOption("#qpid-rate", "ch:2");
+    await p.selectOption("#qpid-cmd", "ch:3");
+    await p.fill("#qpid-kp", "4.5");
+    await bare("B.csv", "1,3,5,7\n2,4,6,8");
+    assert(!await p.isChecked("#csv-reuse"));
+    assert.equal(await p.inputValue("#csv-hz"), "");
+    await p.check("#csv-reuse");
+    assert.equal(await p.inputValue("#csv-hz"), "500");
+    await p.click('#csv-dialog button[value="ok"]');
+    await p.waitForFunction(() => document.querySelector("#scene-title").textContent.includes("B.csv"));
+    assert.equal(await p.inputValue("#qpid-cmd"), "ch:3");
+    assert.equal(await p.inputValue("#qpid-rate"), "ch:2");
+    assert.equal(await p.inputValue("#qpid-kp"), "1");
+    assert.match(await p.innerText("#custom-ch-bar"), /目标角/);
+    await bare("C.csv", "1,2,3\n2,3,4");
+    assert(!await p.isVisible("#csv-reuse"));
+    await p.click("#csv-cancel");
     await p.click("#project-edit");
     assert.equal(await p.inputValue("#project-code"), "");
     await p.click("#project-use-pid");
