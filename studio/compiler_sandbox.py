@@ -256,7 +256,9 @@ def compile_c_algo(source_code: str, force_fresh_instance: bool = False) -> Comp
             env = _compiler_env(cc)
             env.update(TMPDIR=work, TEMP=work, TMP=work)
             shutil.copyfile(src_path, Path(stage) / src_path.name)
-            cmd = [cc, *flags, "-Bruntime/gcc/bin/", "-Bruntime/gcc/libexec/gcc/",
+            # GCC 会把 TEMP 扩展成绝对路径。让汇编器按相对输出名生成 .o，
+            # .i/.s/.o 随本次独立的 TemporaryDirectory 一并清理。
+            cmd = [cc, *flags, "-save-temps=obj", "-Bruntime/gcc/bin/", "-Bruntime/gcc/libexec/gcc/",
                    "-Bruntime/gcc/lib/gcc/", "-Bruntime/gcc/lib/", "-Isdk/c",
                    f"{work}/{src_path.name}", "-o", f"{work}/{lib_path.name}"]
             res = subprocess.run(cmd, cwd=ROOT_DIR, env=env, **options)
