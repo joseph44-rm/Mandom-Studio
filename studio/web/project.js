@@ -154,7 +154,7 @@ function projectEditor(state, quickParams, currentTrial, apply) {
       const config = {name:$("project-name").value.trim(), model:Number($("project-model").value), mapping,
         code:codeText, params:JSON.parse($("project-params").value)};
       $("project-apply").disabled = true;
-      await bind({source:src, config}, () => dlg.open && src === state.source && request === revision);
+      await bind({source:src, config, view:projectView()}, () => dlg.open && src === state.source && request === revision);
     } catch (err) { $("project-error").textContent = err.message; }
     finally { $("project-apply").disabled = false; }
   };
@@ -163,6 +163,13 @@ function projectEditor(state, quickParams, currentTrial, apply) {
     return {fork:state.forkIdx, position:state.playIdx, mode:state.simMode, checkpoint:$("chk-use-checkpoint").checked,
       scope:$("sel-replay-scope").value, tab:state.scopeView, channels:state.activeCustomCh, window:{start, span, a, b}};
   }
+  // 备注属于这次试验，不纳入源码和参数的基线指纹。
+  function projectView() {
+    return {...snapshotView(), note:$("quick-note").value};
+  }
+  $("quick-note").addEventListener("input", () => { $("project-note").value = $("quick-note").value; });
+  $("project-note").addEventListener("input", () => { $("quick-note").value = $("project-note").value; });
+
   function download(name, data) {
     const url = URL.createObjectURL(new Blob([JSON.stringify(data)], {type:"application/json"}));
     const a = document.createElement("a");
@@ -173,7 +180,7 @@ function projectEditor(state, quickParams, currentTrial, apply) {
   }
   $("project-save").onclick = () => {
     const config = state.meta.project;
-    const view = snapshotView();
+    const view = projectView();
     // 草稿不参与基线指纹，也不在打开工程时自动应用。
     view.trial = currentTrial() || state.savedTrial || undefined;
     download(config.name, {format:"mandomproj/1", source:state.source, config, project_hash:state.meta.project_hash, view});

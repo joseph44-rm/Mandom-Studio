@@ -79,7 +79,7 @@
           </label>
 
           <button id="project-edit" class="btn btn-secondary">绑定工程</button>
-          <button id="project-save" class="btn btn-green-outline hidden" title="保存日志、基线、视图和深度分析的试调草稿。快速 PID 请点保存快速记录">保存工程</button>
+          <button id="project-save" class="btn btn-green-outline hidden" title="保存日志、备注、基线、视图和深度分析的试调草稿。快速 PID 请点保存快速记录">保存工程</button>
           <div class="layout-toggle" id="layout-toggle" title="切换工作台布局">
             <button type="button" class="lt-btn" data-layout="quick">快速调试</button>
             <button type="button" class="lt-btn active" data-layout="full">深度分析</button>
@@ -304,6 +304,7 @@
                   <button id="btn-load-trial" class="btn btn-xs btn-green-outline hidden">载入试调草稿</button>
                   <button id="btn-load-fixed" class="btn btn-xs btn-green-outline">填入参考参数</button>
                 </div>
+                <input id="project-note" class="ctrl-input hidden" maxlength="200" placeholder="试验备注 · 工况、故障时间、下一步" aria-label="工程试验备注">
                 <div id="trial-status" role="status" class="muted-text"></div>
                 <div id="param-sliders" class="param-sliders"></div>
                 <div id="fix-hint" class="fix-hint"></div>

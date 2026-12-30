@@ -1755,5 +1755,6 @@ html, body {
 #cap-budget:empty { display: none; }
 #cap-budget.over, #cap-live-hint.over { color: var(--gold); }
 
+#project-note { width:100%; height:28px; margin-bottom:8px; }
 #quick-note { flex: 1; min-width: 0; height: 26px; }
 #quick-save { flex: none; }

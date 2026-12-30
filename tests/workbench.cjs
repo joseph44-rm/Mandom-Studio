@@ -195,6 +195,10 @@ async function main() {
     await p.check("#project-confirm");
     await p.click("#project-apply");
     await p.waitForSelector("#project-save:visible");
+    assert.equal(await p.inputValue("#project-note"), "空载，第一次测试");
+    assert.match(await p.innerText("#telemetry-bar"), /t=0\.005s/);
+    await p.fill("#project-note", "空载，5 ms 开始复查");
+    assert.equal(await p.inputValue("#quick-note"), "空载，5 ms 开始复查");
     assert.match(await p.innerText("#hud-overlay"), /视觉:未记录/);
     assert(await p.isDisabled("#btn-run-sim"));
     p.setDefaultTimeout(30000);
@@ -221,10 +225,13 @@ async function main() {
     assert.equal(doc.config.params.kp, 2);
     assert.equal(doc.view.trial.values.kp, 2.137);
     assert.equal(doc.view.fork, 600);
+    assert.equal(doc.view.note, "空载，5 ms 开始复查");
+    assert(!("note" in doc.config));
     await p.reload();
     reopenProject = true;
     await p.setInputFiles("#home-file-input", {name:"trial.mandomproj", mimeType:"application/json", buffer:saved});
     await p.waitForSelector("#btn-load-trial");
+    assert.equal(await p.inputValue("#project-note"), "空载，5 ms 开始复查");
     assert.equal(await p.inputValue("#val-kp"), "2");
     assert(await p.isDisabled("#btn-run-sim"));
     await p.click("#btn-load-trial");

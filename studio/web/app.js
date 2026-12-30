@@ -396,6 +396,9 @@
     datasetVersion++;
     applyLoadedDataset(data);
     if (view) {
+      if (state.meta.project && typeof view.note === "string") {
+        $("project-note").value = $("quick-note").value = view.note.slice(0, 200);
+      }
       if (view.trial) {
         const {values, code} = view.trial;
         const valid = values && state.meta.param_schema.every(({key,min,max}) =>
@@ -444,13 +447,14 @@
   });
 
   function applyLoadedDataset(data) {
-    $("quick-note").value = "";
+    $("project-note").value = $("quick-note").value = "";
     state.savedTrial = null;
     $("btn-load-trial").classList.add("hidden");
     state.source = data.source;
     $("log-settings").classList.toggle("hidden", !data.source || !data.header.channels?.length);
     $("log-settings").textContent = data.meta.is_csv ? data.header.sample_rate_hz + " Hz · 通道" : "通道设置";
     const project = !!data.meta.project;
+    $("project-note").classList.toggle("hidden", !project);
     $("project-save").classList.toggle("hidden", !project);
     $("project-edit").textContent = project ? "工程设置" : "绑定工程";
     $("btn-load-fixed").classList.toggle("hidden", project);
@@ -1464,6 +1468,7 @@
       state.activeCustomCh = activeCustomCh;
       buildCustomChannelPills(state.header.channels);
       fields.forEach(([id,value]) => { $(id).value = value; });
+      $("project-note").value = $("quick-note").value;
       syncQuickPidMode();
       syncGainRanges();
       setLayoutMode(layoutMode);
