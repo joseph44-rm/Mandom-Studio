@@ -231,7 +231,7 @@ def compile_c_algo(source_code: str, force_fresh_instance: bool = False) -> Comp
     if not cc:
         raise RuntimeError("未检测到可用的 GCC/Clang 编译器，请安装 MinGW/GCC 或设置环境变量 MANDOM_CC")
 
-    sandbox_dir = Path(os.environ.get("MANDOM_SANDBOX_DIR") or SANDBOX_DIR)
+    sandbox_dir = Path(os.environ.get("MANDOM_SANDBOX_DIR") or SANDBOX_DIR).resolve()
     sandbox_dir.mkdir(parents=True, exist_ok=True)
     normalized = _normalize_include_paths(source_code)
     digest = hashlib.sha256(normalized.encode("utf-8")).hexdigest()[:16]
@@ -255,12 +255,18 @@ def compile_c_algo(source_code: str, force_fresh_instance: bool = False) -> Comp
         "-o",
         str(lib_path),
     ]
+    # collect2 在部分 Windows 区域设置下无法从含中文的绝对路径找到 ld。
+    # 以工具目录为工作目录，为 as/ld 提供纯 ASCII 的相对搜索前缀。
+    bundled = Path(cc) == BUNDLED_CC
+    if bundled:
+        cmd.insert(1, "-B./")
     if sys.platform != "win32":
         cmd.insert(4, "-fPIC")
         cmd.append("-lm")
 
     t0 = time.perf_counter()
     res = subprocess.run(cmd, capture_output=True, text=True, timeout=15, check=False,
+                         cwd=BUNDLED_CC.parent if bundled else None,
                          env=_compiler_env(cc), errors="replace")
     elapsed_ms = (time.perf_counter() - t0) * 1000.0
     if res.returncode != 0 or not lib_path.exists():
