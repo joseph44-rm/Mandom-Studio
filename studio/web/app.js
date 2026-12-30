@@ -63,10 +63,11 @@
       capture: "USB CDC / 串口可靠分包接收并自动保存 .mandom",
       connect: "STM32F4 / H7 极简 C99 黑匣子一键接入代码生成器",
       protocol: "RoboMaster 常见总线、裁判系统与 .mandom 二进制协议速查",
-      settings: "独立应用运行状态与桌面打包路线",
+      settings: "运行环境与版本信息",
     };
     $("topbar-sub").textContent = titles[pageName] || "";
     if (pageName === "studio") {
+      $("btn-enter-studio").textContent = "返回调试台";
       requestAnimationFrame(() => renderAll());
     } else if (pageName === "capture") {
       refreshCapturePorts();
@@ -100,6 +101,7 @@
       const res = await fetch("/api/info");
       const data = await res.json();
       state.appInfo = data;
+      $("app-version").textContent = "V" + data.version;
       const pill = $("cc-badge");
       if (data.ok && data.compiler && data.compiler.available) {
         pill.textContent = `热编译就绪 · ${data.compiler.version}`;
@@ -513,7 +515,6 @@
 
     const current = $("sample-select").options[0];
     if (current) current.textContent = data.source?.filename || "当前日志";
-    $("btn-enter-studio").textContent = "返回调试台";
     $("btn-enter-studio").title = data.meta.title;
     $("sample-select").value = state.samples.some((s) => s.id === data.sample_id) ? data.sample_id : "";
     $("scene-title").textContent = data.meta.title;

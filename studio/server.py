@@ -756,7 +756,7 @@ class MandomHandler(BaseHTTPRequestHandler):
                 self._send_json(200, {
                     "ok": True,
                     "app": "Mandom-Studio",
-                    "version": "1.2.0",
+                    "version": "1.2.1",
                     "api_version": "1.2",
                     "features": ["csv_preview", "project", "sdk_bundle", "lite_header", "quick_pid"],
                     "port": ACTIVE_PORT,
