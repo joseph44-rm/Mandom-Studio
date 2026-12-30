@@ -1,5 +1,5 @@
 // 工程包只保存在用户选择的文件中。打开时不执行代码。
-function projectEditor(state, quickParams, currentTrial, apply) {
+function projectEditor(state, quickParams, currentTrial, apply, refreshActions) {
   const $ = id => document.getElementById(id);
   const dlg = $("project-dialog");
   const labels = {target:"目标", measure:"反馈", rate:"速度", cmd_out:"输出",
@@ -143,13 +143,12 @@ function projectEditor(state, quickParams, currentTrial, apply) {
       throw Error("无法识别工程格式或缺少日志与指纹");
     return doc;
   }
-  async function bind(doc, valid = () => true) {
+  async function bind(doc, valid, binding = false) {
     const result = await fetch("/api/project", {method:"POST", headers:{"Content-Type":"application/json"},
       body:JSON.stringify(doc)}).then(r => r.json());
     if (!valid()) return;
     if (!result.ok) throw Error(result.error);
-    apply(result, doc.view);
-    dlg.close();
+    if (apply(result, doc.view, null, binding)) dlg.close();
   }
   async function callWrap(action, formula = "", onSuccess) {
     changed();
@@ -218,7 +217,7 @@ function projectEditor(state, quickParams, currentTrial, apply) {
       const config = {name:$("project-name").value.trim(), model:Number($("project-model").value), mapping,
         code:codeText, params};
       $("project-apply").disabled = true;
-      await bind({source:src, config, view:projectView()}, () => dlg.open && src === state.source && request === revision);
+      await bind({source:src, config, view:projectView()}, () => dlg.open && src === state.source && request === revision, true);
     } catch (err) { $("project-error").textContent = err.message; }
     finally { $("project-apply").disabled = false; }
   };
@@ -231,8 +230,8 @@ function projectEditor(state, quickParams, currentTrial, apply) {
   function projectView() {
     return {...snapshotView(), note:$("quick-note").value};
   }
-  $("quick-note").addEventListener("input", () => { $("project-note").value = $("quick-note").value; });
-  $("project-note").addEventListener("input", () => { $("quick-note").value = $("project-note").value; });
+  $("quick-note").addEventListener("input", () => { $("project-note").value = $("quick-note").value; refreshActions(); });
+  $("project-note").addEventListener("input", () => { $("quick-note").value = $("project-note").value; refreshActions(); });
 
   function download(name, data) {
     const url = URL.createObjectURL(new Blob([JSON.stringify(data)], {type:"application/json"}));
@@ -252,6 +251,9 @@ function projectEditor(state, quickParams, currentTrial, apply) {
       state.savedTrial = view.trial;
       $("btn-load-trial").classList.remove("hidden");
     }
+    state.projectNeedsSave = false;
+    state.savedNote = view.note;
+    refreshActions();
   };
 
   const roles = ["target","measure","rate","cmd"];
@@ -269,6 +271,8 @@ function projectEditor(state, quickParams, currentTrial, apply) {
     const name = state.source.filename.replace(/\.[^.]+$/, "");
     download(name + "-快速记录", {format:"mandomquick/1", source:state.source, pid,
       note:$("quick-note").value, view:snapshotView()});
+    state.savedNote = $("quick-note").value;
+    refreshActions();
   };
 
   async function openQuick(doc, valid) {

@@ -18,8 +18,13 @@ async function main() {
     const p = await browser.newPage({ viewport:{width:1440, height:900} });
     const errors = [];
     p.on("pageerror", e => { errors.push(e.message); console.error(e); });
-    let reopenProject = false;
+    let reopenProject = false, cancelDiscard = false;
+    let discarded = 0;
     p.on("dialog", async d => {
+      if (cancelDiscard && d.type() === "confirm" && d.message().includes("未保存")) {
+        discarded++;
+        return d.dismiss();
+      }
       if (reopenProject && d.type() === "confirm" && d.message().includes("仅打开可信工程")) {
         reopenProject = false;
         return d.accept();
@@ -236,10 +241,23 @@ async function main() {
     assert(await p.isDisabled("#btn-run-sim"));
     assert(await p.isDisabled("#project-save"));
     await p.fill("#val-kp", "2.137");
+    cancelDiscard = true;
+    await p.click("#btn-load-buggy");
+    assert.equal(await p.inputValue("#val-kp"), "2.137");
+    assert.match(await p.innerText("#project-save"), /\*/);
+    const sample = await p.locator("#sample-select option").nth(1).getAttribute("value");
+    const blockedSwap = p.waitForEvent("dialog", {predicate:d=>d.message().includes("未保存")});
+    await p.selectOption("#sample-select", sample);
+    await blockedSwap;
+    assert.equal(discarded, 2);
+    cancelDiscard = false;
+    assert.equal(await p.inputValue("#sample-select"), "");
+    assert.equal(await p.inputValue("#val-kp"), "2.137");
     const saving = p.waitForEvent("download");
     await p.click("#project-save");
     const saved = require("node:fs").readFileSync(await (await saving).path());
     const doc = JSON.parse(saved);
+    assert.equal(await p.innerText("#project-save"), "保存工程");
     assert.equal(doc.config.params.kp, 2);
     assert.deepEqual(doc.config.params.aux, [0.125]);
     assert.equal(doc.view.trial.values.kp, 2.137);

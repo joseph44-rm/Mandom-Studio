@@ -161,8 +161,7 @@
         <div class="sc-cta">打开并倒流诊断 →</div>
       `;
       card.addEventListener("click", async () => {
-        await loadSample(s.id);
-        switchPage("studio");
+        if (await loadSample(s.id)) switchPage("studio");
       });
       homeGrid.appendChild(card);
     }
@@ -299,6 +298,7 @@
     const invalid = document.querySelector("#param-sliders input:invalid");
     const blocked = !analysisAvailable() || !!invalid;
     $("project-save").disabled = !!invalid;
+    $("project-save").textContent = state.meta?.project && unsavedWork() ? "保存工程 *" : "保存工程";
     const trial = state.meta?.project && currentTrial();
     $("trial-status").textContent = invalid ? invalid.getAttribute("aria-label") + " 超出范围，请输入 " + invalid.min + " 至 " + invalid.max + " 的有效数值。" :
       trial ? "正在试调 · 保存工程时另存草稿，自检仍使用原基线。" :
@@ -367,9 +367,6 @@
 
   async function loadSample(id) {
     const version = ++datasetVersion;
-    invalidateAnalysis();
-    state.playing = false;
-    updatePlayBtn();
     const res = await fetch(`/api/sample?id=${encodeURIComponent(id)}`);
     const data = await res.json();
     if (version !== datasetVersion) return;
@@ -377,8 +374,33 @@
       alert("加载样本失败：" + data.error);
       return;
     }
+    if (!allowReplacement()) return false;
     applyLoadedDataset(data);
+    return true;
   }
+
+  // 只在即将替换数据时询问。取消导入、解析失败或切换侧栏都不应抹掉当前工作。
+  function pendingTrial() {
+    if (!state.meta?.project) return false;
+    if (document.querySelector("#param-sliders input:invalid")) return true;
+    const trial = currentTrial(), saved = state.savedTrial;
+    return !!trial && (!saved || trial.code !== saved.code ||
+      Object.entries(trial.values).some(([key, value]) => saved.values[key] !== value));
+  }
+  function unsavedWork() {
+    return !!state.source && (state.projectNeedsSave || pendingTrial() ||
+      $("quick-note").value !== state.savedNote);
+  }
+  function allowReplacement() {
+    if (!unsavedWork()) return true;
+    const action = state.meta.project ? "保存工程" : "保存快速记录";
+    return confirm("当前有未保存的修改。打开新记录会覆盖这些内容。可取消后先点「" + action + "」。继续打开吗？");
+  }
+  window.addEventListener("beforeunload", event => {
+    if (!unsavedWork()) return;
+    event.preventDefault();
+    event.returnValue = true;
+  });
 
   function quickParams() {
     const pidMode = $("qpid-mode").value;
@@ -392,7 +414,11 @@
     };
   }
 
-  const openProject = projectEditor(state, quickParams, currentTrial, (data, view, quick) => {
+  const openProject = projectEditor(state, quickParams, currentTrial, (data, view, quick, binding) => {
+    if (binding) {
+      if ((pendingTrial() || state.savedTrial) &&
+          !confirm("重新绑定会清除当前试调草稿。可取消后先保存工程。确认重新绑定吗？")) return false;
+    } else if (!allowReplacement()) return false;
     datasetVersion++;
     applyLoadedDataset(data);
     if (view) {
@@ -443,11 +469,16 @@
       $("scene-bug").textContent = "快速记录 · " + (note || "已恢复通道和参数，不含工程基线。");
     }
     switchPage("studio");
+    state.savedNote = $("quick-note").value;
+    state.projectNeedsSave = !!binding;
+    refreshActions();
     if (quick?.pid.compared === true) runQuickPid();
-  });
+    return true;
+  }, refreshActions);
 
   function applyLoadedDataset(data) {
-    $("project-note").value = $("quick-note").value = "";
+    state.projectNeedsSave = false;
+    state.savedNote = $("project-note").value = $("quick-note").value = "";
     state.savedTrial = null;
     $("btn-load-trial").classList.add("hidden");
     state.source = data.source;
@@ -940,8 +971,9 @@
 
     $("sample-select").addEventListener("change", async (e) => {
       if (e.target.value) {
-        await loadSample(e.target.value);
-        switchPage("studio");
+        const id = e.target.value;
+        e.target.value = state.samples.some(s => s.id === state.sampleId) ? state.sampleId : "";
+        if (await loadSample(id)) switchPage("studio");
       }
     });
 
@@ -1080,6 +1112,7 @@
     };
     $("btn-load-buggy").addEventListener("click", () => {
       if (!state.meta) return;
+      if (pendingTrial() && !confirm("恢复基线会替换未保存的试调参数和代码。继续吗？")) return;
       state.params = structuredClone(state.meta.buggy_params);
       if (state.meta.project) {
         $("code-editor").value = state.meta.project.code;
@@ -1450,13 +1483,15 @@
       }).then(r => r.json());
       if (!dialog.open || version !== datasetVersion) return;
       if (!data.ok) throw Error(data.error);
-      const {forkIdx, playIdx, scopeWindow, scopeView, activeCustomCh, layoutMode, params, savedTrial} = state;
+      const {forkIdx, playIdx, scopeWindow, scopeView, activeCustomCh, layoutMode, params, savedTrial, savedNote} = state;
       const code = $("code-editor").value;
       const fields = [...document.querySelectorAll(".qpid-grid select,.qpid-params input[type=number],#quick-note")].map(el => [el.id,el.value]);
       invalidateAnalysis();
       applyLoadedDataset(data);
       state.params = params;
       state.savedTrial = savedTrial;
+      state.savedNote = savedNote;
+      state.projectNeedsSave = !!config;
       $("btn-load-trial").classList.toggle("hidden", !savedTrial);
       state.code = $("code-editor").value = code;
       syncSliders();
@@ -1606,6 +1641,7 @@
       alert("导入失败：" + data.error);
       return;
     }
+    if (!allowReplacement()) return;
     applyLoadedDataset(data);
     if (demoOptions) $("scene-bug").textContent = "模拟练习 · 先估算初值，再计算输出对比。预期 Kp = 2、Ki = 0、Kd = 0.1。";
     switchPage("studio");
@@ -2891,6 +2927,7 @@
         alert("打开黑匣子失败：" + (data.error || "未知错误"));
         return;
       }
+      if (!allowReplacement()) return;
       applyLoadedDataset(data);
       if (data.meta.is_csv) $("scene-bug").textContent = "VOFA+ 录制 · 时间按有效帧和填写的频率生成，不能据此判断漏拍。";
       switchPage("studio");
