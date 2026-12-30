@@ -81,7 +81,7 @@ def _compiler_env(path: str):
     for key in ("GCC_EXEC_PREFIX", "COMPILER_PATH", "LIBRARY_PATH", "CPATH",
                 "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH", "OBJC_INCLUDE_PATH"):
         env.pop(key, None)
-    windows = Path(env["SystemRoot"])
+    windows = Path(os.environ["SystemRoot"])
     env["PATH"] = os.pathsep.join(map(str, (BUNDLED_CC.parent, windows / "System32", windows)))
     return env
 

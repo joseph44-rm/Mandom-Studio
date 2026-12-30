@@ -23,12 +23,15 @@
 
 ## 1. 启动工作台（30 秒）
 
-**Windows x64 便携版**带有 Python 和 pyserial。先完整解压到可写目录，再双击「启动工作台.bat」。看波形、快速 PID 和收串口可离线使用。深度自检和代码推演还需要本机 GCC 或 Clang。换版本前请备份 samples/captures 下的记录。
+**Windows x64 完整便携版**已带 Python、pyserial 和 GCC 16.2.0。将整个 ZIP 解压到可写目录，双击「启动工作台.bat」。无需安装 Python、配置 PATH 或单独安装编译器。打开「设置」可查看内置 GCC 的版本和路径。运行 C 代码时请只使用可信来源的工程。换版本前备份 samples/captures 中的记录。
 
-**源码版**需要 Python 3.10+。GitHub 的 Download ZIP 只含源码。维护者可在 Actions 中手动运行 Windows portable 工作流获取便携包，也可在 Git 仓库中运行 `python tools/build_portable.py` 生成 `dist/Mandom-Studio-win-x64.zip`。打包脚本校验 [Python 嵌入版](https://www.python.org/downloads/release/python-31312/) 和 [pyserial](https://pypi.org/project/pyserial/3.5/) 的 SHA-256，首次打包需联网。
+- **完整包**支持日志与串口、快速 PID、C 回放自检、三种推演模式和批量扫描。这里的 GCC 为 Windows x64 控制算法编译动态库。STM32 固件编译和烧录仍使用板端工程的工具链。
+- **轻量包**不含编译器，需要 C 自检和推演时会探测本机 GCC 或 Clang。
+- **源码版**需要 Python 3.10+。GitHub 的 Download ZIP 只含源码。维护者可运行 Windows portable 工作流，或在 Windows 的 Git 仓库中运行 `python tools/build_portable.py` 生成 `dist/Mandom-Studio-win-x64.zip`。可加 `--lite` 生成轻量包。首次打包需联网，完整版打包机使用 7-Zip 或支持 7z 的系统 bsdtar。最终用户仅需解压 ZIP。
+- **依赖与源码**。脚本校验 [Python 嵌入版](https://www.python.org/downloads/release/python-31312/)、[pyserial](https://pypi.org/project/pyserial/3.5/) 和 [w64devkit 2.12.1](https://github.com/skeeto/w64devkit/releases/tag/v2.12.1) 的 SHA-256。完整版仅选用其 x64 C 工具链相关组件。[对应源码归档](https://github.com/skeeto/w64devkit/releases/download/v2.12.1/source.tar) 可单独下载，无需安装。许可证、补丁、构建说明以及源码校验值见 `runtime/gcc/SOURCES.txt`、`licenses/`、`src/` 和 `Dockerfile`。
 
 * 在 Windows 上完整解压后，双击根目录 [`启动工作台.bat`](启动工作台.bat)，保留命令行窗口。若没有自动打开，请用浏览器访问窗口里显示的本地地址。
-* 也可在 PowerShell 运行 `.\启动工作台.bat --check`，检查实际选用的 Python、编译器和串口依赖。启动器优先使用项目 `.venv`，也支持 PATH 中的 Python 和 `py -3`。
+* 也可在 PowerShell 运行 `.\启动工作台.bat --check`，检查 Python、串口依赖和实际编译器，并用 8 帧样本验证 C 编译、动态库加载与回放。启动器优先使用包内运行时，其次是项目  `.venv`，也支持 PATH 中的 Python 和 `py -3`。
 * **命令行**：
   ```bash
   git clone https://github.com/joseph44-rm/Mandom-Studio.git
