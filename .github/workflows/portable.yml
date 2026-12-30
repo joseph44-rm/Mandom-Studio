@@ -23,6 +23,8 @@ jobs:
           python -m zipfile -e dist/Mandom-Studio-win-x64.zip "dist/首次 使用"
           if ($LASTEXITCODE) { throw "Extraction failed" }
           Set-Location "dist/首次 使用/Mandom-Studio"
+          $env:TEMP = (New-Item -ItemType Directory "临时 文件").FullName
+          $env:TMP = $env:TEMP
           $env:Path = "$env:SystemRoot\System32;$env:SystemRoot"
           $env:MANDOM_CC = "Z:\bad\arm-none-eabi-gcc.exe"
           $env:GCC_EXEC_PREFIX = "Z:\bad\"

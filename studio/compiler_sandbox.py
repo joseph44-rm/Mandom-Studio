@@ -8,6 +8,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 from pathlib import Path
@@ -244,30 +245,30 @@ def compile_c_algo(source_code: str, force_fresh_instance: bool = False) -> Comp
         return CompiledAlgo(lib_path=lib_path, compile_ms=0.5, cache_hit=True)
 
     src_path.write_text(normalized, encoding="utf-8")
-    cmd = [
-        cc,
-        "-std=c99",
-        "-O2",
-        "-shared",
-        "-Wall",
-        f"-I{SDK_C_DIR}",
-        str(src_path),
-        "-o",
-        str(lib_path),
-    ]
-    # collect2 在部分 Windows 区域设置下无法从含中文的绝对路径找到 ld。
-    # 以工具目录为工作目录，为 as/ld 提供纯 ASCII 的相对搜索前缀。
-    bundled = Path(cc) == BUNDLED_CC
-    if bundled:
-        cmd.insert(1, "-B./")
-    if sys.platform != "win32":
-        cmd.insert(4, "-fPIC")
-        cmd.append("-lm")
-
+    flags = ["-std=c99", "-O2", "-shared", "-Wall"]
+    options = dict(capture_output=True, text=True, timeout=15, check=False, errors="replace")
     t0 = time.perf_counter()
-    res = subprocess.run(cmd, capture_output=True, text=True, timeout=15, check=False,
-                         cwd=BUNDLED_CC.parent if bundled else None,
-                         env=_compiler_env(cc), errors="replace")
+    if Path(cc) == BUNDLED_CC:
+        # 部分 Windows 区域设置下 collect2/ld 会把非本地编码的目录替换为问号。
+        # 给工具、库、SDK 和中间文件都传相对路径，最终由 Python 跨目录复制 DLL。
+        with tempfile.TemporaryDirectory(dir=ROOT_DIR, prefix="mandom-cc-") as stage:
+            work = Path(stage).name
+            env = _compiler_env(cc)
+            env.update(TMPDIR=work, TEMP=work, TMP=work)
+            shutil.copyfile(src_path, Path(stage) / src_path.name)
+            cmd = [cc, *flags, "-Bruntime/gcc/bin/", "-Bruntime/gcc/libexec/gcc/",
+                   "-Bruntime/gcc/lib/gcc/", "-Bruntime/gcc/lib/", "-Isdk/c",
+                   f"{work}/{src_path.name}", "-o", f"{work}/{lib_path.name}"]
+            res = subprocess.run(cmd, cwd=ROOT_DIR, env=env, **options)
+            built = Path(stage) / lib_path.name
+            if res.returncode == 0 and built.exists():
+                shutil.copyfile(built, lib_path)
+    else:
+        cmd = [cc, *flags, f"-I{SDK_C_DIR}", str(src_path), "-o", str(lib_path)]
+        if sys.platform != "win32":
+            cmd.insert(4, "-fPIC")
+            cmd.append("-lm")
+        res = subprocess.run(cmd, **options)
     elapsed_ms = (time.perf_counter() - t0) * 1000.0
     if res.returncode != 0 or not lib_path.exists():
         err_text = (res.stderr or res.stdout or "未知编译错误").strip()
