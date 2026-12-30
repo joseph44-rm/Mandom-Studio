@@ -1520,7 +1520,8 @@
   // 只记住当前会话里由用户确认过的原始列布局。无表头时无法判断含义，必须人工确认顺序。
   const pidChannels = ["target", "measure", "rate", "cmd"];
   function csvShape(info, header) {
-    return header ? JSON.stringify(info.first.map(v => v.trim())) : "columns:" + info.first.length;
+    return header ? JSON.stringify(info.first.map(v => v.trim())) :
+      JSON.stringify([info.stream || "", info.first.length]);
   }
   async function csvSettings(b64, version, upload) {
     const info = await fetch("/api/csv/preview", {method:"POST", headers:{"Content-Type":"application/json"},
@@ -1529,7 +1530,7 @@
     if (!info.ok) throw Error(info.error);
     const dialog = $("csv-dialog"), time = $("csv-time"), head = $("csv-head");
     const hz = $("csv-hz"), unit = $("csv-unit");
-    $("csv-preview").textContent = [info.first, info.example].map(row => row.join("    ")).join("\n");
+    $("csv-preview").textContent = (info.stream ? "FireWater · " + info.stream + "（前缀已识别，首行为数据）\n" : "") + [info.first, info.example].map(row => row.join("    ")).join("\n");
     const fixed = $("csv-fixed"), estimate = $("csv-estimate"), error = $("csv-error");
     const form = dialog.querySelector("form"), submit = form.querySelector('[value="ok"]');
     const update = () => {
@@ -1600,7 +1601,8 @@
       fixed.checked = use && previous.fixed;
       unit.value = use ? previous.unit : info.unit;
       hz.value = use && previous.hz ? previous.hz : "";
-      head.disabled = time.disabled = use;
+      head.disabled = !!info.stream || use;
+      time.disabled = use;
       update();
     };
     submit.disabled = false;
@@ -1625,14 +1627,16 @@
         if (version === datasetVersion && dialog.open) error.textContent = err.message;
       } finally {
         if (version === datasetVersion) {
-          head.disabled = time.disabled = !!use;
+          head.disabled = !!info.stream || !!use;
+          time.disabled = !!use;
           reuse.disabled = fixed.disabled = submit.disabled = false;
           hz.disabled = $("csv-hz-wrap").hidden;
           unit.disabled = $("csv-unit-wrap").hidden;
         }
       }
     };
-    head.disabled = time.disabled = fixed.disabled = false;
+    head.disabled = !!info.stream;
+    time.disabled = fixed.disabled = false;
     dialog.showModal();
     await new Promise(done => dialog.addEventListener("close", done, {once:true}));
     return result;

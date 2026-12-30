@@ -261,6 +261,24 @@ int main(int argc, char **argv) {
                     msg=f"{label} 第 {k} 帧与快速 PID 不一致: C={c_out.cmd_out}, PY={py_res[k]}",
                 )
 
+    def test_firewater_log_import(self):
+        raw = b"pid: -1.5,2,3,4\r\npid:2e-1,3,4,5\r\n"
+        preview = csv_log.preview(raw)
+        self.assertFalse(preview["header"])
+        self.assertEqual(preview["stream"], "pid")
+        opts = dict(header=False, time=None, hz=200)
+        _, frames = csv_log.decode(raw, "test.csv", opts)
+        self.assertEqual(len(frames), 2)
+        self.assertEqual(frames[0].custom_values[0], -1.5)
+        self.assertEqual(frames[1].timestamp_us, 5000)
+        with self.assertRaisesRegex(ValueError, "第一行是数据"):
+            csv_log.decode(raw, "test.csv", dict(opts, header=True))
+        for line in (b"other:1,2,3,4", b"1,2,3,4"):
+            with self.assertRaisesRegex(ValueError, "第 3 行.*前缀"):
+                csv_log.decode(raw + line, "mixed.csv", opts)
+        self.assertTrue(csv_log.preview(b"motor:target,out\n1,2\n3,4")["header"])
+        self.assertIsNone(csv_log.preview(b"12:00:00,2\n12:00:01,3")["stream"])
+
     def test_http_endpoints(self):
         status, info = _get_json("/api/info")
         self.assertEqual(status, 200)

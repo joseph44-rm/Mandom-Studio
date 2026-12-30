@@ -156,6 +156,13 @@ async function main() {
       await p.setInputFiles("#file-input", {name, mimeType:"text/csv", buffer:Buffer.from(csv)});
       await p.waitForSelector("#csv-dialog[open]");
     }
+    await bare("pid.csv", "pid:1,2,3,4\npid:2,3,4,5");
+    assert.match(await p.innerText("#csv-preview"), /FireWater.*pid/);
+    assert(await p.isDisabled("#csv-head"));
+    assert(!await p.isChecked("#csv-head"));
+    await p.fill("#csv-hz","500");
+    await p.click('#csv-dialog button[value="ok"]');
+    await p.waitForFunction(() => document.querySelector("#scene-title").textContent.includes("pid.csv"));
     await bare("A.csv", "1,2,3,4\n2,3,4,5");
     assert(!await p.isVisible("#csv-reuse"));
     await p.fill("#csv-hz","500");

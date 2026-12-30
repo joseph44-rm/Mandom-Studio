@@ -17,6 +17,17 @@ ROLE_NAMES = [
 ]
 
 
+def firewater_rows(lines, tag):
+    for line_no, line in enumerate(lines, 1):
+        if not line.strip():
+            yield line
+            continue
+        prefix, sep, data = line.partition(":")
+        if not sep or prefix.strip() != tag:
+            raise ValueError(f"第 {line_no} 行与 FireWater 前缀 {tag} 不一致，请分开导入不同数据流")
+        yield data
+
+
 def table(raw):
     for encoding in (("utf-16",) if raw.startswith((b"\xff\xfe", b"\xfe\xff")) else ("utf-8-sig", "gb18030")):
         try:
@@ -30,17 +41,30 @@ def table(raw):
         raise ValueError("请使用非空文本表格")
     first = text.splitlines()[0]
     sep = max(",;\t", key=first.count)
-    return csv.reader(io.StringIO(text), delimiter=sep, strict=True)
+    # 仅把首列「名称:数值」按单一 FireWater 流处理，保留普通表头和数值时间列。
+    tag = None
+    prefix, marker, value = first.split(sep, 1)[0].partition(":")
+    if marker and re.fullmatch(r"[^\W\d][\w.-]{0,63}", prefix.strip()):
+        try:
+            float(value)
+            tag = prefix.strip()
+        except ValueError:
+            pass
+    lines = io.StringIO(text, newline="")
+    rows = firewater_rows(lines, tag) if tag else lines
+    return csv.reader(rows, delimiter=sep, strict=True), tag
 
 
 def preview(raw):
-    reader = table(raw)
+    reader, tag = table(raw)
     first = next(reader)
     try:
         [float(v) for v in first]
         header = False
     except ValueError:
         header = True
+    if tag:
+        header = False
     index, unit = None, ""
     for i, title in enumerate(first):
         match = re.fullmatch(r"(?:t|time|timestamp|时间|时间戳)[ _(\[]*(us|µs|μs|ms|s|微秒|毫秒|秒)?[)\]]*", title.strip().lower())
@@ -51,13 +75,15 @@ def preview(raw):
             break
     # 仅返回少量预览行，供用户在选择时间单位时估算频率。
     rows = list(islice(reader, 32))
-    return dict(first=first, example=rows[0] if rows else [], rows=rows, header=header, time=index, unit=unit)
+    return dict(first=first, example=rows[0] if rows else [], rows=rows, header=header, time=index, unit=unit, stream=tag)
 
 
 def decode(raw, name, options):
-    reader = table(raw)
+    reader, tag = table(raw)
     first = next(reader)
     head = options.get("header") is True
+    if tag and head:
+        raise ValueError("FireWater 第一行是数据，请取消勾选首行为通道名称")
     columns = first if head else [f"CH{i+1}" for i in range(len(first))]
     clock = options.get("time")
     unit = options.get("unit")
@@ -85,7 +111,7 @@ def decode(raw, name, options):
     wrap_offset = 0
     prev_raw_ts = None
     if not head:
-        reader = table(raw)
+        reader, _ = table(raw)
     for row in reader:
         line = reader.line_num
         if not row:
