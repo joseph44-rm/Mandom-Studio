@@ -11,7 +11,7 @@
 [![Python](https://img.shields.io/badge/Studio-Python%203.10%2B%20Stdlib-c9a24b.svg)](#1-启动工作台30-秒)
 [![License](https://img.shields.io/badge/License-MIT-71717a.svg)](#开源协议)
 
-[快速启动](#1-启动工作台30-秒) · [三条上手路径](#2-三条上手路径按需要选) · [界面按键与功能大全](#3-界面按键与功能完整说明) · [注意事项与边界](#4-使用前必看的-4-条边界) · [验证状态](#5-当前验证状态与测试命令) · [文档导航](#文档导航)
+**[下载 Windows x64 完整便携版](https://github.com/joseph44-rm/Mandom-Studio/releases/latest/download/Mandom-Studio-win-x64.zip)** · [快速启动](#1-启动工作台30-秒) · [三条上手路径](#2-三条上手路径按需要选) · [界面按键与功能大全](#3-界面按键与功能完整说明) · [注意事项与边界](#4-使用前必看的-4-条边界) · [验证状态](#5-当前验证状态与测试命令) · [文档导航](#文档导航)
 
 </div>
 
@@ -23,24 +23,42 @@
 
 ## 1. 启动工作台（30 秒）
 
-**Windows x64 完整便携版**可从 [Windows portable](https://github.com/joseph44-rm/Mandom-Studio/actions/workflows/portable.yml) 最近一次成功运行的 Artifacts 下载，文件名为 `Mandom-Studio-win-x64`。包内已带 Python、pyserial 和 GCC 16.2.0。将整个 ZIP 解压到可写目录，双击「启动工作台.bat」。无需安装 Python、配置 PATH 或单独安装编译器。打开「设置」可查看内置 GCC 的版本和路径。运行 C 代码时请只使用可信来源的工程。换版本前备份 samples/captures 中的记录。
+### Windows x64 完整便携版
 
-- **完整包**支持日志与串口、快速 PID、C 回放自检、三种推演模式和批量扫描。这里的 GCC 为 Windows x64 控制算法编译动态库。STM32 固件编译和烧录仍使用板端工程的工具链。
-- **轻量包**不含编译器，需要 C 自检和推演时会探测本机 GCC 或 Clang。
-- **源码版**需要 Python 3.10+。GitHub 的 Download ZIP 只含源码。每次推送到 main 都会打包并在仅有系统目录的 PATH 下验证启动、回放、三种推演和扫描。维护者也可手动运行 Windows portable 工作流，或在 Windows 的 Git 仓库中运行 `python tools/build_portable.py` 生成 `dist/Mandom-Studio-win-x64.zip`。可加 `--lite` 生成轻量包。首次打包需联网，完整版打包机使用 7-Zip 或支持 7z 的系统 bsdtar。最终用户仅需解压 ZIP。
-- **依赖与源码**。脚本校验 [Python 嵌入版](https://www.python.org/downloads/release/python-31312/)、[pyserial](https://pypi.org/project/pyserial/3.5/) 和 [w64devkit 2.12.1](https://github.com/skeeto/w64devkit/releases/tag/v2.12.1) 的 SHA-256。完整版仅选用其 x64 C 工具链相关组件。[对应源码归档](https://github.com/skeeto/w64devkit/releases/download/v2.12.1/source.tar) 可单独下载，无需安装。许可证、补丁、构建说明以及源码校验值见 `runtime/gcc/SOURCES.txt`、`licenses/`、`src/` 和 `Dockerfile`。
+**[下载最新版 ZIP](https://github.com/joseph44-rm/Mandom-Studio/releases/latest/download/Mandom-Studio-win-x64.zip)** · [版本说明与校验值](https://github.com/joseph44-rm/Mandom-Studio/releases/latest) · [历史版本](https://github.com/joseph44-rm/Mandom-Studio/releases)
 
-* 在 Windows 上完整解压后，双击根目录 [`启动工作台.bat`](启动工作台.bat)，保留命令行窗口。若没有自动打开，请用浏览器访问窗口里显示的本地地址。
-* 也可在 PowerShell 运行 `.\启动工作台.bat --check`，检查 Python、串口依赖和实际编译器，并用 8 帧样本验证 C 编译、动态库加载与回放。启动器优先使用包内运行时，其次是项目 `.venv`，也支持 PATH 中的 Python 和 `py -3`。
-* **命令行**：
-  ```bash
-  git clone https://github.com/joseph44-rm/Mandom-Studio.git
-  cd Mandom-Studio
-  python studio/server.py
-  ```
-* **可选依赖**：
-  * `gcc` / `clang`（如 CLion 自带 MinGW）：用于回放自检、深度推演和批量扫描。
-  * `pip install pyserial`：仅在需要工作台左侧 **【收黑匣子】** 直连 COM 口收包时用到。
+包内已带 Python 3.13.12、pyserial 3.5 和 GCC 16.2.0。下载后可离线使用，无需安装开发环境或修改 PATH。手动选择附件时请认准 `Mandom-Studio-win-x64.zip`。GitHub 的 `Source code` 和仓库的 `Code → Download ZIP` 仅含项目源码。
+
+1. **完整解压**到有写入权限的文件夹，例如 `D:\Mandom-Studio`。请保留 `runtime`、`studio`、`samples` 和 `sdk` 的目录结构。
+2. **双击 `启动工作台.bat`**，保持命令行窗口打开。浏览器没自动打开时，把窗口显示的本地地址复制到浏览器。使用完毕后关闭命令行窗口即可停止服务。
+3. **先试一份日志**。不用接车，在启动台点 **打开 200 Hz 练习日志 → 估算初值 → 计算输出对比**。保持估算参数不变，预期输出 RMSE 为 0。[继续练习基线自检与推演](#第一次使用先完成一次离线练习)。
+
+| 场景 | 操作 |
+|---|---|
+| 确认内置 GCC 正常 | 在解压后的启动脚本所在目录打开 PowerShell，运行 `.\启动工作台.bat --check`。应看到内置 GCC、串口库就绪和 8 帧回放通过。 |
+| 启动失败或缺少编译器 | 检查是否仍在 ZIP 预览窗口里，确认下载的是完整版，再完整解压到可写目录。 |
+| 连接实车 | 先确认 Windows 已识别串口，按需安装设备驱动，关闭占用端口的其他工具，再到 **收黑匣子** 选择协议、端口和波特率。 |
+| 升级版本 | 先备份旧目录的 `samples/captures` 和另存的 `.mandomproj` 文件，再将新版解压到新文件夹。 |
+
+内置 GCC 用于电脑端 C 回放、推演与批量扫描。请只运行可信工程中的 C 代码。STM32 固件编译和烧录仍使用车端工程的工具链。
+
+<details>
+<summary>从源码启动、制作轻量包与查看第三方许可</summary>
+
+源码版需要 Python 3.10+。克隆仓库后启动本地服务。
+
+```bash
+git clone https://github.com/joseph44-rm/Mandom-Studio.git
+cd Mandom-Studio
+python studio/server.py
+```
+
+- 源码版的串口录制需要 `python -m pip install pyserial`，C 回放、深度推演和扫描需要本机 GCC 或 Clang。启动器优先使用包内 Python，其次是项目 `.venv`，也支持 PATH 中的 Python 和 `py -3`。
+- 在 Windows 的 Git 仓库中运行 `python tools/build_portable.py` 生成 `dist/Mandom-Studio-win-x64.zip`。首次打包需要联网，完整版打包机需要 7-Zip 或支持 7z 的系统 bsdtar。加 `--lite` 可生成不含编译器的轻量包。
+- [Windows portable 工作流](https://github.com/joseph44-rm/Mandom-Studio/actions/workflows/portable.yml) 在每次推送到 main 后构建测试包，验证解压后的启动、回放、三种推演和扫描。正式版请从 [Releases](https://github.com/joseph44-rm/Mandom-Studio/releases/latest) 下载。
+- 打包脚本按 SHA-256 校验 [Python 嵌入版](https://www.python.org/downloads/release/python-31312/)、[pyserial](https://pypi.org/project/pyserial/3.5/) 和 [w64devkit 2.12.1](https://github.com/skeeto/w64devkit/releases/tag/v2.12.1)。完整包选用其 x64 C 工具链相关组件。[对应源码](https://github.com/skeeto/w64devkit/releases/download/v2.12.1/source.tar) 可独立下载。许可、构建说明与补丁见包内 `runtime/gcc/` 下的 `SOURCES.txt`、`licenses/`、`Dockerfile` 和 `src/`。
+
+</details>
 
 ### 把调试现场交给队友
 
